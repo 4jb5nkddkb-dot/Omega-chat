@@ -29,6 +29,13 @@ FFMPEG = HERE / os.environ.get("OMEGA_FFMPEG_EXE", "ffmpeg.exe")
 FFMPEG_NOTICE = HERE / "ffmpeg-NOTICE.txt"
 
 datas = [(str(GUI / "omega.toml"), ".")]
+# 课程（omega-learning-track，2026-12-01）：三课教学线打进安装包；
+# 仓库布局里它在 workspace 根目录，不在 omega_v010 里，所以只在
+# 文件夹存在时才带——CI 检出里没有它时不报错。游戏里找不到课程
+# 文件夹时，课程页签只显示一句提示，不崩。
+TRACK = HERE.parents[2] / "learning-track"
+if TRACK.is_dir():
+    datas.append((str(TRACK), "learning-track"))
 if FFMPEG_NOTICE.is_file():
     datas.append((str(FFMPEG_NOTICE), "."))
 binaries = []
