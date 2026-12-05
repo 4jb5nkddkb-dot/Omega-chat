@@ -10,17 +10,24 @@
   - 查看 / 拾取 / 对话：可见物品和在场人物都是按钮，点就行。
   - 问问题：4 道自态问题按钮，或自己打字问。
   - 抽卡：卡册页签里 60 张卡（人物 30 / 法宝 15 / 地点 15），
-    开包抽卡、集卡；卡包只靠玩得来——每日登录 5 包、走路每 4 步
+    开包抽卡；卡包只靠玩得来——打开来玩就有 5 包、走路每 4 步
     1 包、到新地点 1 包、取经完成 3 包，上限攒 10 包；不卖包。
-    集卡进度和卡包数存 gacha_progress.json，重启还在。
+    卡册和卡包数存 gacha_progress.json，重启还在。
+  - 对战：最强 5 张卡组队打 Boss（赢了得 1 包，想打就打），
+    或找随机对手切磋练手；分享已抽到的卡，一天得 1 包。
+    战力只用卡上已有的攻/守，不另编数值。
   - 视频：视频页签里输入一句提示词（比如“孙悟空在花果山练功”），
     点生成，就出一段 5 秒 MP4：本地解析提示词里的人物、地点、动作
     和白天/夜晚，地点定背景色调、动作定镜头快慢、白天/夜晚定明暗，
     画面上有提示词原文、名字、地点和一句旁白。视频是本地渲染的
     （PIL 画帧 + ffmpeg 编码），不改模型、不用联网；存在 videos/
     里，重启还在，点开就能看。只输一个人名（比如孙悟空）也照样
-    生成；提示词里什么都没认出来也生成一段默认的，界面写清认出
+    生成；提示词里什么都没认出来也生成默认的，界面写清认出
     了什么、默认了什么，不拒绝、不崩。
+  - 课程：课程页签里三课教学线（用一句话生成视频 / 让小模型认出
+    地点 / 给商品做促销视频），按顺序读课文、做完打勾记进度；
+    进度存在课程文件夹自己的 progress.json，不碰游戏存档。
+    第 2 课动手跑探针那一步在开发工作台上做，游戏里只读课、打勾。
   - 自动玩：按“自动玩 12 步”，桥接器把每步的接地分交给内核，内核逐
     步选出下一个动作（observe / explore / exploit / stabilize），不
     再固定轮换。需要界面旁有桥接器（omega-world-bridge）；没有找到
@@ -118,10 +125,10 @@ class Game:
                                        locations=LOCATIONS)
         self.progress.visit(self.state.visitor_location)
         # 抽卡（v0.1.4）：60 张卡池 + 开包经济，存 gacha_progress.json，
-        # 和 player_progress.json 同目录、同容错做法。启动即领每日包
-        # （同日只领一次，没领到就是 0，不报错）。
+        # 和 player_progress.json 同目录、同容错做法。启动即领在场包
+        # （打开来玩就有 5 包，上限 10 包，包满了就是 0，不报错）。
         self.gacha = gz.Collection(HERE / "gacha_progress.json")
-        self.daily_packs = self.gacha.daily_pack()
+        self.presence_packs = self.gacha.presence_pack()
         self.memory = ar.CognitiveMemoryBuffer(capacity=3)
         self._last_turn = None  # 最近一次模型调用的输入（供 record 写档用）
 
@@ -420,7 +427,7 @@ class App:
         self._pill(pills, self.progress_var, GREEN).pack(side="left", padx=3)
         self.pack_var = tk.StringVar(value="卡包 0")
         self._pill(pills, self.pack_var, AMBER).pack(side="left", padx=3)
-        self.album_var = tk.StringVar(value="卡册 0/60")
+        self.album_var = tk.StringVar(value="卡册 · 已遇见 0 张")
         self._pill(pills, self.album_var, CYAN).pack(side="left", padx=3)
 
         wf = ttk.LabelFrame(self.root, text="世界状态")
@@ -456,7 +463,7 @@ class App:
         self.log.tag_configure("bad", foreground=RED)
         self.log.tag_configure("note", foreground=CYAN_DIM)
 
-        # ---- 五页签：稿子里的走动 / 动作 / 问问题分段控件 + 卡册 + 视频 ----
+        # ---- 六页签：稿子里的走动 / 动作 / 问问题分段控件 + 卡册 + 视频 + 课程 ----
         nb = ttk.Notebook(self.root)
         nb.grid(row=4, column=0, sticky="ew", padx=8, pady=4)
         mf = ttk.Frame(nb)
@@ -471,6 +478,9 @@ class App:
         vf = ttk.Frame(nb)
         nb.add(vf, text="视频 VIDEO")
         self._build_video(vf)
+        lf = ttk.Frame(nb)
+        nb.add(lf, text="课程 LESSONS")
+        self._build_lessons(lf)
 
         for loc in LOCATIONS:
             b = ttk.Button(mf, text=loc, width=8,
@@ -557,12 +567,15 @@ class App:
             self.root.destroy()
             return
         self._set_enabled(True)
-        self._set_status(f"模型 {Path(ckpt).name}（{self.game.step} 步）已加载，开始玩吧。")
+        prov = getattr(self.game.model, "provenance", None)
+        src = (f" 来源 {prov['source_sha256'][:12]}…"
+               if prov and prov.get("source_sha256") else "（无来源元数据）")
+        self._set_status(f"模型 {Path(ckpt).name}（{self.game.step} 步）已加载{src}，开始玩吧。")
         self._log(f"欢迎来到小世界。你在{self.game.state.visitor_location}，"
                   f"{self.game.state.day_night()}。")
         self._refresh_world()
-        if self.game.daily_packs:
-            self._log(f"今日登录领了 {self.game.daily_packs} 包卡包，卡册页签里能开。")
+        if self.game.presence_packs:
+            self._log(f"在场就有：这次来了 {self.game.presence_packs} 包卡包，卡册页签里能开。")
         self._refresh_video()
 
     def _apply_self(self):
@@ -591,8 +604,12 @@ class App:
         self.score_var.set(f"答对 {self.game.correct} / {self.game.total}")
         self.progress_var.set(self.game.progress.progress_text())
         self.pack_var.set(f"卡包 {self.game.gacha.packs}")
-        self.album_var.set(f"卡册 {self.game.gacha.owned_count()}/60")
+        self.album_var.set(f"卡册 · 已遇见 {self.game.gacha.owned_count()} 张")
         self._refresh_album()
+        if hasattr(self, "boss_var"):
+            self._refresh_battle()
+        if hasattr(self, "lesson_status_var"):
+            self._refresh_lessons()
         self.step_var.set(f"第 {st.time_step} 步 STEP {st.time_step}")
         self.day_var.set(f"{st.day_night()} "
                          f"{'NIGHT' if st.day_night() == '夜晚' else 'DAY'}")
@@ -618,12 +635,14 @@ class App:
 
     def _build_album(self, parent):
         """卡册页签（v0.1.4）：60 张卡分人物 / 宝物 / 地点三类，
-        抽到的亮起、没抽到的留“？？？”空位；顶上一直显示集齐数、
+        抽到的亮起、没抽到的留“？？？”空位；顶上显示已遇见的张数、
         尘和卡包数，开包按钮就在页签里。卡片区是固定高度的滚动区
-        ——页签不长高，终端和底栏在 768 高的屏上不受影响。"""
+        ——页签不长高，终端和底栏在 768 高的屏上不受影响。
+        卡册是已遇见的回看，不是集齐目标：不显示“还差几张”，
+        不设集齐奖励。"""
         head = ttk.Frame(parent)
         head.pack(fill="x", padx=4, pady=(4, 0))
-        self.album_count_var = tk.StringVar(value="卡册 0/60 · 还差 60 张 · 尘 0")
+        self.album_count_var = tk.StringVar(value="卡册 · 已遇见 0 张 · 尘 0")
         ttk.Label(head, textvariable=self.album_count_var).pack(side="left")
         self.pack_btn = ttk.Button(head, text="开包（0 包）",
                                    command=self._open_pack)
@@ -662,7 +681,7 @@ class App:
         for kind in ("人物", "法宝", "地点"):
             cards = [c for c in gz.CARDS if c["kind"] == kind]
             hdr = tk.Label(self.album_inner,
-                           text=f"{kind} · 已集 0/{len(cards)}",
+                           text=f"{kind} · 已遇见 0 张",
                            font=("Microsoft YaHei", 9, "bold"),
                            fg=CYAN_DIM, bg=BG)
             hdr.grid(row=row, column=0, columnspan=10, sticky="w")
@@ -680,6 +699,113 @@ class App:
                 lab.bind("<Button-5>", self._album_wheel)
                 self.album_chips[c["name"]] = lab
             row += (len(cards) + 9) // 10
+        # 对战 + 分享（v0.1.7）：Boss 一直在，想打就打，最强 5 张卡出战；
+        # 分享已抽到的卡，一天 1 包。都在卡册页签里，不另开页签。
+        bframe = ttk.LabelFrame(parent, text="对战 BATTLE · 分享 SHARE")
+        bframe.pack(fill="x", padx=4, pady=(2, 4))
+        self.boss_var = tk.StringVar(value="Boss：—")
+        ttk.Label(bframe, textvariable=self.boss_var).pack(
+            anchor="w", padx=4)
+        self.team_var = tk.StringVar(value="你的战队：—")
+        ttk.Label(bframe, textvariable=self.team_var).pack(
+            anchor="w", padx=4)
+        self.record_var = tk.StringVar(value="战绩：胜 0 负 0 · Boss 胜场 0")
+        ttk.Label(bframe, textvariable=self.record_var).pack(
+            anchor="w", padx=4)
+        brow = ttk.Frame(bframe)
+        brow.pack(fill="x", padx=4, pady=(2, 4))
+        self.boss_btn = ttk.Button(brow, text="挑战 Boss",
+                                   command=self._challenge_boss)
+        self.boss_btn.pack(side="left", padx=2)
+        self.rival_btn = ttk.Button(brow, text="切磋对手",
+                                    command=self._practice_battle)
+        self.rival_btn.pack(side="left", padx=2)
+        self.share_btn = ttk.Button(brow, text="分享得包",
+                                    command=self._share_card)
+        self.share_btn.pack(side="left", padx=2)
+        self.battle_var = tk.StringVar(value="有 5 张卡才能出战。")
+        ttk.Label(bframe, textvariable=self.battle_var).pack(
+            anchor="w", padx=4)
+
+    def _refresh_battle(self):
+        """对战区刷新：Boss 队、你的最强 5 张、战绩、按钮状态。
+        Boss 一直在：有 5 张卡就能打，不限次数、不看日期。"""
+        g = self.game.gacha if self.game else None
+        if g is None:
+            return
+        boss = gz.daily_boss_team()
+        self.boss_var.set(
+            f"Boss：{boss[0]['name']}队（战力 {gz.team_power(boss)}）"
+            f"——{'、'.join(c['name'] for c in boss)}")
+        team = gz.strongest_team(g)
+        if len(team) < 5:
+            self.team_var.set(
+                f"你的战队：已有 {len(team)}/5 张，有 5 张才能出战")
+            self.boss_btn.configure(state="disabled")
+            self.rival_btn.configure(state="disabled")
+            self.battle_var.set("有 5 张卡才能出战。")
+        else:
+            self.team_var.set(
+                f"你的战队：{'、'.join(c['name'] for c in team)}"
+                f"（战力 {gz.team_power(team)}）")
+            self.boss_btn.configure(state="normal")
+            self.rival_btn.configure(state="normal")
+            self.battle_var.set("Boss 在那儿，想打就打。")
+        self.record_var.set(
+            f"战绩：胜 {g.battles_won} 负 {g.battles_lost}"
+            f" · Boss 胜场 {g.boss_wins}")
+        self.share_btn.configure(state="normal" if g.cards else "disabled")
+
+    def _challenge_boss(self):
+        """挑战 Boss：最强 5 张卡对 Boss 战队，想打就打，赢了得 1 包。"""
+        if not self.game or self.busy:
+            return
+        g = self.game.gacha
+        res = g.challenge_boss()
+        if res is None:
+            self._set_status("有 5 张卡才能出战，先去开包。")
+            return
+        line = (f"Boss {res['boss_name']}队：战力 {res['team_power']} 对 "
+                f"{res['rival_power']}，{'胜' if res['win'] else '负'}。")
+        if res["win"]:
+            self._log(f"打赢 Boss！{line}得 {res['granted']} 包。")
+            self.battle_var.set(f"打赢 Boss！{line}")
+        else:
+            self._log(f"Boss 太强，{line}想再打就再打。")
+            self.battle_var.set(f"Boss 太强，{line}")
+        self._refresh_world()
+
+    def _practice_battle(self):
+        """切磋对手：最强 5 张卡对随机 5 张队，练手、不发包。"""
+        if not self.game or self.busy:
+            return
+        g = self.game.gacha
+        res = g.practice_battle(random.Random())
+        if res is None:
+            self._set_status("有 5 张卡才能出战，先去开包。")
+            return
+        self._log(f"切磋：战力 {res['team_power']} 对 {res['rival_power']}，"
+                  f"{'赢了' if res['win'] else '输了'}"
+                  f"（对手：{'、'.join(res['rival'])}）。")
+        self._refresh_world()
+
+    def _share_card(self):
+        """分享得包：分享最稀有的已抽卡，一天 1 包。文案打进日志里，
+        用户自己复制去发（离线版，没有服务器）。"""
+        if not self.game or self.busy:
+            return
+        g = self.game.gacha
+        text = g.share_card()
+        if text is None:
+            self._set_status("还没抽到卡，先去开一包。")
+            return
+        got = g.earn_for_share()
+        self._log("分享：\n" + text)
+        if got:
+            self._set_status(f"分享成功，得 {got} 包卡包。")
+        else:
+            self._set_status("今天分享过了，明天再来得包。")
+        self._refresh_world()
 
     def _album_wheel(self, event):
         """卡册滚动区的滚轮：Windows 是 delta，Linux 是 4/5 号键。"""
@@ -698,7 +824,7 @@ class App:
             cards = [c for c in gz.CARDS if c["kind"] == kind]
             got = sum(1 for c in cards if c["name"] in owned)
             self.album_headers[kind].configure(
-                text=f"{kind} · 已集 {got}/{len(cards)}")
+                text=f"{kind} · 已遇见 {got} 张")
             for c in cards:
                 lab = self.album_chips[c["name"]]
                 if c["name"] in owned:
@@ -708,7 +834,7 @@ class App:
                     lab.configure(text="？？？", fg=DIM)
         if g is not None:
             self.album_count_var.set(
-                f"卡册 {g.owned_count()}/60 · 还差 {60 - g.owned_count()} 张"
+                f"卡册 · 已遇见 {g.owned_count()} 张"
                 f" · 尘 {g.dust}")
             self.pack_btn.configure(text=f"开包（{g.packs} 包）",
                                     state="normal" if g.packs > 0
@@ -722,7 +848,7 @@ class App:
             return
         g = self.game.gacha
         if g.packs <= 0:
-            self._set_status("没有卡包了：走路、到新地点、取经完成或明天登录再来。")
+            self._set_status("没有卡包了：走路、到新地点、取经完成都有包，下次打开来玩也有。")
             return
         res = g.open_one(random.Random())
         if res is None:
@@ -737,7 +863,7 @@ class App:
         self._log(f"开包{pity}：{'、'.join(parts)}")
         self._refresh_world()
         self._set_status(f"开包完成：新卡 {len(res['new'])} 张，"
-                         f"卡册 {g.owned_count()}/60，余 {g.packs} 包。")
+                         f"卡册已遇见 {g.owned_count()} 张，余 {g.packs} 包。")
 
     def _build_video(self, parent):
         """视频页签（v0.1.6）：输入一句提示词，点生成，出一段 5 秒 MP4。
@@ -800,6 +926,155 @@ class App:
                 if lb.get(i) == sel_name:
                     lb.selection_set(i)
                     break
+
+    @staticmethod
+    def _find_lessons_dir():
+        """找课程文件夹：打包版在程序目录旁的 learning-track，开发版
+        在 workspace 根目录的 learning-track；都没有就返回 None，
+        页签只显示一句提示，不崩。"""
+        cands = []
+        if getattr(sys, "frozen", False):
+            cands.append(Path(sys.executable).resolve().parent
+                         / "learning-track")
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                cands.append(Path(meipass) / "learning-track")
+        cands.append(HERE / "learning-track")
+        if len(HERE.parents) > 2:
+            cands.append(HERE.parents[2] / "learning-track")
+        for d in cands:
+            if (d / "lessons.json").is_file():
+                return d
+        return None
+
+    def _build_lessons(self, parent):
+        """课程页签：三课教学线，按 lessons.json 顺序列出，点开读课文，
+        做完打勾记进度。进度存在课程文件夹自己的 progress.json，
+        不碰游戏的 player_progress.json / gacha_progress.json /
+        dialog_log.jsonl。只做打开课程、读课、打勾，不调模型、
+        不写游戏存档、不联网。第 2 课动手跑探针那一步在开发工作台
+        上做，游戏里只读课文、打勾——页签里写明了，不承诺。"""
+        self.lesson_tv = None
+        self.lesson_dir = self._find_lessons_dir()
+        top = ttk.Frame(parent)
+        top.pack(fill="x", padx=4, pady=(4, 0))
+        self.lesson_status_var = tk.StringVar(value="课程 0/3")
+        ttk.Label(top, textvariable=self.lesson_status_var).pack(side="left")
+        ttk.Label(top, text="第 2 课动手跑探针那一步在开发工作台上做，"
+                  "这里只读课、打勾。").pack(side="left", padx=8)
+        if self.lesson_dir is None:
+            ttk.Label(parent, text="课程文件夹没找到：这次安装没带课程，"
+                      "游戏其他玩法不受影响。").pack(padx=4, pady=8)
+            return
+        try:
+            sys.path.insert(0, str(self.lesson_dir))
+            import track_viewer as ltv
+        except Exception as e:
+            ttk.Label(parent, text=f"课程读不出来：{e}").pack(padx=4, pady=8)
+            return
+        self.lesson_tv = ltv
+        self.lesson_manifest = ltv.load_manifest(
+            self.lesson_dir / "lessons.json")
+        self.lessons = self.lesson_manifest["lessons"]
+        self.lesson_progress_path = self.lesson_dir / "progress.json"
+        self.lesson_progress = ltv.load_progress(
+            self.lesson_progress_path,
+            [l["id"] for l in self.lessons])
+        for l in self.lessons:
+            self.lesson_progress.setdefault("lessons", {}).setdefault(
+                l["id"], {"done": False, "done_at": None, "note": ""})
+        self.lesson_current = 0
+        main = ttk.Frame(parent)
+        main.pack(fill="both", expand=True, padx=4, pady=(2, 0))
+        self.lesson_listbox = tk.Listbox(main, width=38, bg=BG_PANEL,
+                                         fg=TEXT_SOFT, font=FONT_MONO,
+                                         selectbackground="#12233a",
+                                         highlightbackground=BORDER,
+                                         highlightthickness=1)
+        self.lesson_listbox.pack(side="left", fill="y")
+        self.lesson_listbox.bind("<<ListboxSelect>>",
+                                 lambda e: self._select_lesson())
+        self.lesson_text = scrolledtext.ScrolledText(
+            main, wrap="word", state="disabled", bg=BG_INPUT, fg=TEXT_SOFT,
+            font=FONT_MONO, relief="flat", borderwidth=1,
+            highlightbackground=BORDER, highlightthickness=1)
+        self.lesson_text.pack(side="left", fill="both", expand=True,
+                              padx=(4, 0))
+        bottom = ttk.Frame(parent)
+        bottom.pack(fill="x", padx=4, pady=(2, 4))
+        ttk.Label(bottom, text="你的观察（一句）：").pack(side="left")
+        self.lesson_note_var = tk.StringVar()
+        ttk.Entry(bottom, textvariable=self.lesson_note_var).pack(
+            side="left", fill="x", expand=True, padx=4)
+        ttk.Button(bottom, text="标记完成",
+                   command=self._lesson_mark_done).pack(side="left")
+        ttk.Button(bottom, text="取消完成",
+                   command=self._lesson_unmark).pack(side="left", padx=4)
+        self._refresh_lessons()
+        self._select_lesson(0)
+
+    def _refresh_lessons(self):
+        """按进度刷新课程列表和顶上计数；课程文件夹没找到时什么都不做。"""
+        if self.lesson_tv is None:
+            return
+        lb = getattr(self, "lesson_listbox", None)
+        if lb is None:
+            return
+        lb.delete(0, "end")
+        done = 0
+        for l in self.lessons:
+            st = self.lesson_progress["lessons"][l["id"]]
+            mark = "✓" if st["done"] else "○"
+            done += bool(st["done"])
+            lb.insert("end",
+                      f"{mark} 第 {l['id']} 课 {l['title']}（{l['level']}）")
+        self.lesson_status_var.set(f"已完成 {done}/{len(self.lessons)}")
+        lb.selection_clear(0, "end")
+        lb.selection_set(self.lesson_current)
+
+    def _select_lesson(self, index=None):
+        """点开一课：右边只读显示课文全文，底栏带回已写的观察。"""
+        if self.lesson_tv is None:
+            return
+        if index is None:
+            sel = self.lesson_listbox.curselection()
+            if not sel:
+                return
+            index = sel[0]
+        self.lesson_current = index
+        lesson = self.lessons[index]
+        path = self.lesson_dir / lesson["file"]
+        try:
+            body = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            body = f"课文件找不到了：{path}"
+        self.lesson_text.config(state="normal")
+        self.lesson_text.delete("1.0", "end")
+        self.lesson_text.insert("1.0", body)
+        self.lesson_text.config(state="disabled")
+        note = self.lesson_progress["lessons"][lesson["id"]].get("note", "")
+        self.lesson_note_var.set(note)
+
+    def _lesson_mark_done(self):
+        if self.lesson_tv is None:
+            return
+        lesson = self.lessons[self.lesson_current]
+        self.lesson_tv.mark_done(self.lesson_progress, lesson["id"],
+                                 self.lesson_note_var.get())
+        self.lesson_tv.save_progress(self.lesson_progress_path,
+                                     self.lesson_progress)
+        self._refresh_lessons()
+        self._select_lesson(self.lesson_current)
+
+    def _lesson_unmark(self):
+        if self.lesson_tv is None:
+            return
+        lesson = self.lessons[self.lesson_current]
+        self.lesson_tv.unmark(self.lesson_progress, lesson["id"])
+        self.lesson_tv.save_progress(self.lesson_progress_path,
+                                     self.lesson_progress)
+        self._refresh_lessons()
+        self._select_lesson(self.lesson_current)
 
     def _video_generate(self):
         """点“生成视频”：空提示词就提示一句；其余一律进后台线程

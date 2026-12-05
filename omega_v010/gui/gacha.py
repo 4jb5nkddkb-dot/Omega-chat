@@ -11,10 +11,16 @@ log10(1+count) / 3))；守 = 种类底分（地点 600 / 人物 400 / 法宝 500
 + 稀有加成（SSR 300 / SR 200 / R 100 / C 0）。
 包：1 包 5 张；开包概率 C 55% / R 28% / SR 13% / SSR 4%；
 每 10 包保底 1 张 SR 以上（第 10 包第 5 张必 SR+）。
-包的来源：每日登录 5 包（同日只领一次）+ 走路每 4 步 1 包（余数
-攒着）+ 到新地点 1 包 + 取经完成 3 包，上限攒 10 包；起手 1 包。
-不卖包、不接广告（离线买断制，卖包会破承诺）。
-重复卡变 10 尘，尘目前没有花处，先只攒着。
+包的来源：在场就有 5 包（打开来玩就有，不按日期、不累计、不补发、
+也不清零，上限 10 包）+ 走路每 4 步 1 包（余数攒着）+ 到新地点 1 包
++ 取经完成 3 包；起手 1 包。不卖包、不接广告（离线买断制，卖包会
+破承诺）。重复卡变 10 尘，尘目前没有花处，先只攒着。
+对战（WikiGacha 机制 4：5 张组队 + Boss，v0.1.7）：用已抽到的最强
+5 张卡组队，战力 = 攻 + 守之和，高者胜、平局算挑战方输。Boss 战队
+由日期定种子、从 SR/SSR 卡里抽 5 张（同一天同一队）；另有切磋对手
+（从 60 张池随机抽 5 张，练手、无奖励）。赢 Boss 得 1 包（想打就打，
+上限 10 包卡着总量，不另设次数限制）。
+分享（机制 5）：分享已抽到的卡（最稀有的那张），一天 1 包。
 持久化复用 player_progress.json 的做法：同目录一个 JSON
 （gacha_progress.json），丢了、坏了都当新进度。
 """
@@ -96,7 +102,7 @@ KIND_DEF = {"地点": 600, "人物": 400, "法宝": 500}
 PACK_ODDS = (("C", 0.55), ("R", 0.28), ("SR", 0.13), ("SSR", 0.04))
 MAX_PACKS = 10
 PITY_EVERY = 10
-DAILY_PACKS = 5
+PRESENCE_PACKS = 5
 PILGRIMAGE_PACKS = 3
 STEPS_PER_PACK = 4
 
@@ -152,14 +158,70 @@ def open_pack(rng, pity=False):
 
 
 def share_text(c):
-    return ("【%s】%s（%s） 攻 %d 守 %d —— %s\nOmega 小世界卡册：60 张已集 %s/60"
+    return ("【%s】%s（%s） 攻 %d 守 %d —— %s\nOmega 小世界卡册：已遇见 %s 张"
             % (c["rarity"], c["name"], c["kind"], c["atk"], c["def"],
                c["flavor"], c.get("_owned", "?")))
 
 
+# ---- 对战：5 张组队 + Boss（WikiGacha 机制 4，离线版）----
+# 战力只用卡上已有的攻/守（攻来自原文出现次数，守来自种类底分 +
+# 稀有加成），不编新数值、不加新卡、不改稀有度。
+# 胜负规则：战力 = 攻 + 守之和；两队战力高者胜，平局算挑战方输。
+# Boss 战队由日期定种子、从 SR/SSR 卡里抽 5 张（Boss 就该强），
+# 同一天同一队——换队只是换对手，不设错过损失，想打就打。
+# 切磋对手从整池 60 张随机抽 5 张。组队取已抽到的最强 5 张。
+RARITY_ORDER = {"SSR": 0, "SR": 1, "R": 2, "C": 3}
+BOSS_RARITIES = ("SR", "SSR")
+
+
+def team_power(team):
+    """一队 5 张卡的战力：攻 + 守之和。"""
+    return sum(c["atk"] + c["def"] for c in team)
+
+
+def strongest_team(collection):
+    """玩家最强的 5 张已抽到的卡（战力排序，名字决胜）。
+    不足 5 张时返回已有全部，调用方据此判断能不能出战。"""
+    owned = [card(n) for n in collection.cards]
+    owned.sort(key=lambda c: (-(c["atk"] + c["def"]), c["name"]))
+    return owned[:5]
+
+
+def daily_boss_team(today=None):
+    """Boss 战队：日期定种子，从 SR/SSR 卡里抽 5 张不同卡，
+    同一天同一队，第二天换队——换的只是对手，赢了随时能再打，
+    今天不打没有任何损失。返回按战力排好序的 5 张，
+    第 1 张就是 Boss 本尊（队名用它）。"""
+    day = (today or date.today()).isoformat()
+    rng = random.Random("boss-" + day)
+    team = rng.sample(BY_RARITY["SR"] + BY_RARITY["SSR"], 5)
+    team.sort(key=lambda c: (-(c["atk"] + c["def"]), c["name"]))
+    return team
+
+
+def rival_team(rng):
+    """切磋对手：从 60 张卡池随机抽 5 张不同卡（PvP 式练手）。"""
+    return rng.sample(CARDS, 5)
+
+
+def battle(team, rival):
+    """5 对 5 自动对战：战力高者胜，平局算挑战方输。"""
+    tp = team_power(team)
+    rp = team_power(rival)
+    return {"team": [c["name"] for c in team],
+            "rival": [c["name"] for c in rival],
+            "team_atk": sum(c["atk"] for c in team),
+            "team_def": sum(c["def"] for c in team),
+            "rival_atk": sum(c["atk"] for c in rival),
+            "rival_def": sum(c["def"] for c in rival),
+            "team_power": tp, "rival_power": rp,
+            "win": tp > rp}
+
+
 class Collection:
     """卡册持久化：cards（卡名->张数）、packs、dust（重复卡化成的尘）、
-    packs_opened、last_daily（上次领每日包的日期）。"""
+    packs_opened。last_daily 是旧版每日包留下的字段，只为老存档能读，
+    不再参与任何发包逻辑。"""
 
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else None
@@ -169,6 +231,12 @@ class Collection:
         self.packs_opened = 0
         self.last_daily = ""
         self.steps_bank = 0
+        # 对战 + 分享（v0.1.7）：缺字段的老存档按默认值读，不丢旧进度。
+        self.last_share = ""
+        self.last_boss = ""
+        self.boss_wins = 0
+        self.battles_won = 0
+        self.battles_lost = 0
         self._load()
 
     def _load(self):
@@ -186,6 +254,11 @@ class Collection:
         self.packs_opened = int(data.get("packs_opened", 0))
         self.last_daily = str(data.get("last_daily", ""))
         self.steps_bank = int(data.get("steps_bank", 0))
+        self.last_share = str(data.get("last_share", ""))
+        self.last_boss = str(data.get("last_boss", ""))
+        self.boss_wins = int(data.get("boss_wins", 0))
+        self.battles_won = int(data.get("battles_won", 0))
+        self.battles_lost = int(data.get("battles_lost", 0))
 
     def _save(self):
         if self.path is None:
@@ -196,6 +269,11 @@ class Collection:
                 "packs_opened": self.packs_opened,
                 "last_daily": self.last_daily,
                 "steps_bank": self.steps_bank,
+                "last_share": self.last_share,
+                "last_boss": self.last_boss,
+                "boss_wins": self.boss_wins,
+                "battles_won": self.battles_won,
+                "battles_lost": self.battles_lost,
             }, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
             pass
@@ -210,15 +288,17 @@ class Collection:
         self.packs += got
         return got
 
-    def daily_pack(self, today=None):
-        """每日登录：同一天只领一次，给 5 包（上限 10）。返回实际领到的包数。"""
-        today = (today or date.today()).isoformat()
-        if self.last_daily == today:
-            return 0
-        self.last_daily = today
-        got = self._grant(DAILY_PACKS)
+    def presence_pack(self):
+        """在场就有：打开来玩就给 5 包（上限 10），不按日期、不累计、
+        不补发、也不清零。每次启动调一次，包满了就给 0。返回实际
+        给到的包数。"""
+        got = self._grant(PRESENCE_PACKS)
         self._save()
         return got
+
+    def daily_pack(self, today=None):
+        """旧名兼容：就是 presence_pack，不再看日期。"""
+        return self.presence_pack()
 
     def earn_for_steps(self, steps):
         """走路：每 4 步得 1 包，未满 4 步的余数攒着。返回新得的包数。"""
@@ -239,6 +319,66 @@ class Collection:
         got = self._grant(PILGRIMAGE_PACKS)
         self._save()
         return got
+
+    def earn_for_share(self, today=None):
+        """分享得包（WikiGacha 机制 5，离线版）：分享一张卡得 1 包，
+        一天只算一次（上限 10 包）。返回实际得包数。"""
+        today = (today or date.today()).isoformat()
+        if self.last_share == today:
+            return 0
+        self.last_share = today
+        got = self._grant(1)
+        self._save()
+        return got
+
+    def share_card(self):
+        """要分享的卡：已抽到的卡里最稀有的那张（稀有度、攻、名字
+        排序）。没抽到卡时返回 None。"""
+        if not self.cards:
+            return None
+        owned = [card(n) for n in self.cards]
+        owned.sort(key=lambda c: (RARITY_ORDER[c["rarity"]],
+                                  -c["atk"], c["name"]))
+        c = dict(owned[0])
+        c["_owned"] = self.owned_count()
+        return share_text(c)
+
+    def challenge_boss(self, today=None):
+        """挑战 Boss：最强 5 张卡对 Boss 战队，想打就打，不限次数。
+        集不满 5 张返回 None。赢了得 1 包（上限 10 包卡着总量，
+        包满了也只记胜场不发包）；输了只记败场，想再打就再打。
+        返回对战结果 dict（含 boss 名、战力、胜负、发包数）。"""
+        team = strongest_team(self)
+        if len(team) < 5:
+            return None
+        today = today or date.today()
+        boss = daily_boss_team(today)
+        res = battle(team, boss)
+        res["boss_name"] = boss[0]["name"]
+        self.last_boss = today.isoformat()
+        if res["win"]:
+            self.boss_wins += 1
+            self.battles_won += 1
+            res["granted"] = self._grant(1)
+        else:
+            self.battles_lost += 1
+            res["granted"] = 0
+        self._save()
+        return res
+
+    def practice_battle(self, rng):
+        """切磋对手：最强 5 张卡对随机 5 张队，练手、不发包。
+        集不满 5 张返回 None。返回对战结果 dict。"""
+        team = strongest_team(self)
+        if len(team) < 5:
+            return None
+        res = battle(team, rival_team(rng))
+        if res["win"]:
+            self.battles_won += 1
+        else:
+            self.battles_lost += 1
+        self._save()
+        return res
 
 
     def open_one(self, rng):
@@ -266,15 +406,15 @@ if __name__ == "__main__":
           "稀有：", Counter(c["rarity"] for c in CARDS))
     rng = random.Random(20261119)
     col = Collection()
-    print("起手 1 包 + 每日 5 包 + 走 12 步得 3 包：",
-          "每日", col.daily_pack(date(2026, 11, 19)),
+    print("起手 1 包 + 在场 5 包 + 走 12 步得 3 包：",
+          "在场", col.presence_pack(),
           "走路", col.earn_for_steps(12), "余包", col.packs)
     for i in range(9):
         r = col.open_one(rng)
         names = "、".join("%s%s" % (c["rarity"], c["name"]) for c in r["drawn"])
         print("  包%d%s：%s 新卡：%s" % (
             i + 1, "（保底）" if r["pity"] else "", names, r["new"] or "无"))
-    print("集齐 %d/60，尘 %d，余包 %d" % (col.owned_count(), col.dust, col.packs))
+    print("已遇见 %d 张，尘 %d，余包 %d" % (col.owned_count(), col.dust, col.packs))
     print("分享文案示例：", share_text(dict(CARDS[0], _owned=col.owned_count())))
     days = []
     for seed in range(2000):
@@ -288,5 +428,5 @@ if __name__ == "__main__":
                 c2.open_one(r2)
         days.append(d)
     days.sort()
-    print("蒙特卡洛 2000 次（每天登录 5 包 + 走 12 步 3 包 = 8 包/天）："
-          "集齐中位 %d 天，p10 %d 天，p90 %d 天" % (days[1000], days[200], days[1800]))
+    print("蒙特卡洛 2000 次（每趟打开 5 包在场包 + 走 12 步 3 包 = 8 包）："
+          "遇见全部 60 张中位 %d 趟，p10 %d 趟，p90 %d 趟" % (days[1000], days[200], days[1800]))
