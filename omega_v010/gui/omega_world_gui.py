@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Omega 小世界 GUI v0.1.6 — Windows 可玩版。
+"""Omega 小世界 GUI v0.1.7 — Windows 可玩版。
 
 纯标准库 tkinter + NumPy，双击 run_gui.bat 运行；启动时选一个模型
 产品 .npz（全能线任意一块都行，Drive 备份里的 s57300 就行）。
@@ -24,8 +24,8 @@
     里，重启还在，点开就能看。只输一个人名（比如孙悟空）也照样
     生成；提示词里什么都没认出来也生成默认的，界面写清认出
     了什么、默认了什么，不拒绝、不崩。
-  - 课程：课程页签里三课教学线（用一句话生成视频 / 让小模型认出
-    地点 / 给商品做促销视频），按顺序读课文、做完打勾记进度；
+  - 课程：课程页签里教学线（用一句话生成视频 / 让小模型认出
+    地点 / 给商品做促销视频 / 答错了先做三项诊断），按顺序读课文、做完打勾记进度；
     进度存在课程文件夹自己的 progress.json，不碰游戏存档。
     第 2 课动手跑探针那一步在开发工作台上做，游戏里只读课、打勾。
   - 自动玩：按“自动玩 12 步”，桥接器把每步的接地分交给内核，内核逐
@@ -316,7 +316,7 @@ class Game:
 class App:
     def __init__(self, root, ckpt=None):
         self.root = root
-        self.root.title("Omega 小世界 v0.1.6")
+        self.root.title("Omega 小世界 v0.1.7")
         # 默认窗口按屏幕高度自适应：768 高的本本上不再顶出屏幕，底栏够得着。
         _sh = self.root.winfo_screenheight()
         _h = min(880, max(620, _sh - 60))
@@ -948,7 +948,7 @@ class App:
         return None
 
     def _build_lessons(self, parent):
-        """课程页签：三课教学线，按 lessons.json 顺序列出，点开读课文，
+        """课程页签：教学线，按 lessons.json 顺序列出，点开读课文，
         做完打勾记进度。进度存在课程文件夹自己的 progress.json，
         不碰游戏的 player_progress.json / gacha_progress.json /
         dialog_log.jsonl。只做打开课程、读课、打勾，不调模型、
@@ -958,7 +958,7 @@ class App:
         self.lesson_dir = self._find_lessons_dir()
         top = ttk.Frame(parent)
         top.pack(fill="x", padx=4, pady=(4, 0))
-        self.lesson_status_var = tk.StringVar(value="课程 0/3")
+        self.lesson_status_var = tk.StringVar(value="课程")
         ttk.Label(top, textvariable=self.lesson_status_var).pack(side="left")
         ttk.Label(top, text="第 2 课动手跑探针那一步在开发工作台上做，"
                   "这里只读课、打勾。").pack(side="left", padx=8)
