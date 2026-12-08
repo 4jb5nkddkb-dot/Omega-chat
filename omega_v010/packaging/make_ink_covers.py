@@ -111,6 +111,29 @@ def cover_landscape():
         print(name, im.size)
 
 
+def cover_square():
+    """方形缩略图 1000x1000（Gumroad Thumbnail：方形、≥600px）：
+    宣纸底 + 标题块在上 + 竖版底子的山水路段在下，取经人和印章都在。
+    不用整张竖版硬压成方形——那样上半留白太多，缩略图里看着发白。"""
+    base = Image.open(HERE / "ink_base_portrait.webp").convert("RGB")
+    top_rows = base.crop((0, 0, 600, 6)).resize((1, 1))
+    paper = top_rows.getpixel((0, 0))
+    im = Image.new("RGB", (1000, 1000), paper)
+    # 山水段：取竖版 y 330~800（群山、山路、取经人、印章），缩到 1000 宽。
+    scene = base.crop((0, 330, 600, 800)).resize((1000, 783), Image.LANCZOS)
+    # 顶部 70px 羽化进宣纸，避免生硬的横切。
+    mask = Image.new("L", (1000, 783), 255)
+    md = ImageDraw.Draw(mask)
+    for y in range(70):
+        md.line([(0, y), (1000, y)], fill=int(255 * y / 70))
+    im.paste(scene, (0, 217), mask)
+    dr = ImageDraw.Draw(im)
+    bottom = title_block(dr, 1000, 30, scale=1.05)
+    tagline_block(dr, 1000, bottom + 14, scale=1.05)
+    im.save(HERE / "omega_thumbnail_square_1000.png")
+    print("omega_thumbnail_square_1000.png", im.size)
+
+
 def cover_steam():
     base = Image.open(HERE / "ink_base_portrait.webp").convert("RGB")
     # 600x800 -> 600x900：顶部接 100px 宣纸色（取原图顶行均色），
@@ -138,4 +161,5 @@ if __name__ == "__main__":
     cover_portrait()
     cover_landscape()
     cover_steam()
+    cover_square()
     print("done")

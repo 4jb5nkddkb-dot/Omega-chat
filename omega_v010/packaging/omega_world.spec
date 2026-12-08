@@ -2,13 +2,19 @@
 """PyInstaller spec for the Omega small-world GUI (Windows, onedir).
 
 Build on windows-latest via .github/workflows/build-windows.yml.
-Entry: omega_v010/gui/omega_world_gui.py (tkinter, pure stdlib + numpy).
+Entry: omega_v010/gui/omega_qt_gui.py (PySide6 Qt shell, ink-wash theme;
+the old tkinter omega_world_gui.py stays in the repo until the Qt build
+is verified on the Dell, but it is no longer the entry).
 Model bundling is conditional: set OMEGA_BUNDLE_MODEL=1 and place the
 .npz next to this spec (as generalist2_s5100.npz) before running
 PyInstaller; otherwise the bundle ships without a model and the GUI
 opens its file picker on first run.
 The Rust bridge (omega-world-bridge.exe) is built by cargo first and
 bundled beside the exe; kernel_autoplay finds it next to the GUI.
+Cover art (datas): the formal 600x800 ink cover and the 630x500 itch
+landscape go to the onedir root; find_cover_image()/find_cover_wide()
+in the Qt shell look there when frozen. gui/assets/ files are local
+dev-only (untracked) and are added only when present.
 """
 import os
 from pathlib import Path
@@ -29,6 +35,14 @@ FFMPEG = HERE / os.environ.get("OMEGA_FFMPEG_EXE", "ffmpeg.exe")
 FFMPEG_NOTICE = HERE / "ffmpeg-NOTICE.txt"
 
 datas = [(str(GUI / "omega.toml"), ".")]
+# 水墨封面：正式 600x800（视觉锚）+ itch 横版（地图淡底）进 onedir 根；
+# gui/assets 是本地未追踪的底子图，有才带。
+for _cover in ("omega_cover_600x800.png", "omega_cover_itch_630x500.png"):
+    if (HERE / _cover).is_file():
+        datas.append((str(HERE / _cover), "."))
+for _asset in ("cover_ink_600x800.png", "cover_ink_wide.png"):
+    if (GUI / "assets" / _asset).is_file():
+        datas.append((str(GUI / "assets" / _asset), "assets"))
 # 课程（omega-learning-track，2026-12-01）：三课教学线打进安装包；
 # 仓库布局里它在仓库根目录，不在 omega_v010 里，所以只在
 # 文件夹存在时才带——CI 检出里没有它时不报错。游戏里找不到课程
@@ -47,12 +61,14 @@ if BUNDLE_MODEL and MODEL.is_file():
     datas.append((str(MODEL), "."))
 
 a = Analysis(
-    [str(GUI / "omega_world_gui.py")],
+    [str(GUI / "omega_qt_gui.py")],
     pathex=[str(GUI)],
     binaries=binaries,
     datas=datas,
     # PIL is imported inside video_maker functions (deferred imports);
     # list it explicitly so the frozen bundle always carries it.
+    # PySide6 is picked up by PyInstaller's own hook (Qt plugins incl.);
+    # CI installs PySide6-Essentials before this step.
     hiddenimports=["PIL", "PIL.Image", "PIL.ImageDraw", "PIL.ImageFont",
                    "PIL.ImageEnhance"],
     hookspath=[],

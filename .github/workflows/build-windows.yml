@@ -33,8 +33,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install PyInstaller + numpy + gdown + Pillow
-        run: pip install pyinstaller numpy gdown pillow
+      - name: Install PyInstaller + numpy + gdown + Pillow + PySide6
+        run: pip install pyinstaller numpy gdown pillow PySide6-Essentials
+
+      - name: Qt smoke test (offscreen, no window needed)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python tests/qt_smoke_test.py
 
       - name: Build the Rust bridge
         run: cargo build --release --manifest-path omega_v010/Cargo.toml
