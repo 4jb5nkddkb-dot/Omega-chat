@@ -59,6 +59,7 @@ import agent_runtime as ar
 import kernel_autoplay as ka
 import world_anchor as wa
 import world_loop as wl
+import world_persist as wp
 import world_state as ws
 import world_self_probe as wsp
 from player_progress import PlayerProgress
@@ -104,33 +105,48 @@ DIM = "#33525e"  # 没抽到的卡：暗色空位
 class Game:
     """不依赖界面的游戏逻辑：世界 + 模型 + 接地计分 + 存档。"""
 
-    def __init__(self, ckpt):
+    def __init__(self, ckpt, data_dir=None):
         self.ckpt = str(ckpt)
+        self.data_dir = Path(data_dir) if data_dir is not None else HERE
         self.model, self.tok, self.step, self.arch = wl.load_world_model(self.ckpt)
-        self.state = ws.WorldState()
-        self.me = wa.SelfState()
+        # 世界记得你：先读 world_save.json，有就回到上次的世界（不是 S0）；
+        # 没有或坏了才从 S0 开始。data_dir 也是测试用的隔离目录。
+        saved_state, saved_me = wp.load_game(self.data_dir)
+        self.state = saved_state if saved_state is not None else ws.WorldState()
+        self.me = saved_me if saved_me is not None else wa.SelfState()
+        self.restored = saved_state is not None
         self.qi = 0
         self.loc_idx = 4  # 取经路在轮换表里的位置
         self.correct = 0
         self.total = 0
         self.last_reply = ""  # 上一步模型回话（内核自动玩的观察用）
         self.last_err = 0.0  # 上一步接地分（内核自动玩的观察用）
-        self.archive_path = HERE / "dialog_log.jsonl"
+        self.archive_path = self.data_dir / "dialog_log.jsonl"
         self.archive_on = True
         self.archive_warned = False
+        self._save_warned = False
         # 玩家进度（flutter/games 的 PlayerProgress 模式）：到过几处地点、
         # 拾过几件物品、取经完成几次，存 player_progress.json。出生地
         # 取经路算到过，pill 起手就是足迹 1/7。
-        self.progress = PlayerProgress(HERE / "player_progress.json",
+        self.progress = PlayerProgress(self.data_dir / "player_progress.json",
                                        locations=LOCATIONS)
         self.progress.visit(self.state.visitor_location)
         # 抽卡（v0.1.4）：60 张卡池 + 开包经济，存 gacha_progress.json，
         # 和 player_progress.json 同目录、同容错做法。启动即领在场包
         # （打开来玩就有 5 包，上限 10 包，包满了就是 0，不报错）。
-        self.gacha = gz.Collection(HERE / "gacha_progress.json")
+        self.gacha = gz.Collection(self.data_dir / "gacha_progress.json")
         self.presence_packs = self.gacha.presence_pack()
         self.memory = ar.CognitiveMemoryBuffer(capacity=3)
         self._last_turn = None  # 最近一次模型调用的输入（供 record 写档用）
+
+    def save_world(self):
+        """把当前世界 + 自我状态落盘；失败只告警一次，不崩界面。"""
+        try:
+            wp.save_game(self.data_dir, self.state, self.me)
+        except Exception as e:  # noqa: BLE001 - 存档失败不能崩游戏
+            if not self._save_warned:
+                self._save_warned = True
+                print(f"[world] save failed: {type(e).__name__}: {e}")
 
     def generate(self, prompt, max_new):
         # 在线记忆防复读：把缓存的答对示例拼在提示最前面，再送入模型。
@@ -138,7 +154,7 @@ class Game:
         # 空缓存（或同状态无示例）时 format_examples() 返回空串，提示
         # 与原来一字不差。
         prefix = self.memory.format_examples(state=self.state.summary())
-        full = prefix + prompt
+        full = prefix + self._with_events(prompt)
         self._last_turn = {"prompt": full, "base_prompt": prompt,
                            "memory_examples": self.memory.examples()}
         ids = self.tok.encode(full, add_bos=True)
@@ -148,6 +164,60 @@ class Game:
             out = self.model.generate(ids, max_new_tokens=max_new,
                                       temperature=0.0)
         return self.tok.decode(out[len(ids):])
+
+    def _with_events(self, prompt):
+        """最近事件拼进提示：放在状态摘要之后、问题之前。
+        没有事件时原样返回；摘要不在提示里时（不该发生）直接追加。"""
+        ev = self.state.events_text()
+        if not ev:
+            return prompt
+        summary = self.state.summary()
+        if summary in prompt:
+            return prompt.replace(summary, summary + "\n" + ev, 1)
+        return prompt + "\n" + ev
+
+    def apply_reply_tools(self, reply):
+        """把模型回话里的工具调用（《工具》参数】，已有协议）解析成一次
+        世界转移：同一回答在不同世界状态下走向不同（真的状态机）。
+        没有完整调用时什么都不做；调用名不在世界工具里时不执行、只记
+        一笔。成功转移后立刻落盘。返回给界面看的一行说明（无事为空串）。
+        计分与记忆缓存都在调用前已按“回话生成时的状态”算好，不受影响。
+        回话驱动的动作只更新到过/拾过这些事实，不发开包（包是玩家自己
+        走路、内核探索的奖励）。"""
+        if not reply:
+            return ""
+        calls = ar.Protocol().call_re().findall(reply)
+        if not calls:
+            return ""
+        tools = self.state.tools()
+        done, unknown = [], []
+        for name, arg in calls:
+            arg = arg.strip()
+            if name not in tools:
+                unknown.append(name)
+                continue
+            before_loc = self.state.visitor_location
+            res = tools[name](arg)
+            done.append(f"{name}{arg}：{res}")
+            if name == "移动" and self.state.visitor_location != before_loc:
+                self.progress.visit(self.state.visitor_location)
+            if name == "拾取" and "拾起了" in res:
+                self.progress.collect(arg)
+        if done:
+            self.save_world()
+        parts = []
+        if done:
+            parts.append("世界动了：" + "；".join(done))
+        if unknown:
+            parts.append("没接的动作：" + "、".join(sorted(set(unknown))))
+        return "。".join(parts)
+
+    def _with_tool_note(self, note, reply):
+        """回话收尾的工具调用：把转移说明追加到 note 里（界面看得到）。"""
+        tn = self.apply_reply_tools(reply)
+        if not tn:
+            return note
+        return f"{note}；{tn}" if note else tn
 
     def _state_snapshot(self):
         """当前真实标准状态（写档用：判卷的 ground truth，不是模型说的）。"""
@@ -174,19 +244,21 @@ class Game:
         ok, note = wsp.score(self.state, qi, cont)
         if ok:
             self._remember(q, cont)
-        return cont, (0.0 if ok else 1.0), note
+        return cont, (0.0 if ok else 1.0), self._with_tool_note(note, cont)
 
     def ask_free(self, text):
         cont = self.generate(ws.world_prompt(self.state, text), 32)
         flags = self.state.validate(cont)
         if not flags:
             self._remember(text, cont)
-        return cont, (1.0 if flags else 0.0), "; ".join(flags)
+        return cont, (1.0 if flags else 0.0), self._with_tool_note(
+            "; ".join(flags), cont)
 
     def move(self, dest):
         before_step = self.state.time_step
         is_new = dest not in self.progress.visited
         res = self.state.move(dest)
+        self.save_world()  # 世界动了就落盘，叙述生成失败也不丢这一步
         completed = self.progress.visit(dest)
         # 抽卡给包（v0.1.4）：只有真走出去了才算——原地不动不 tick，
         # 不给包。走路每 4 步 1 包（余数攒着）、到新地点 1 包、
@@ -208,29 +280,38 @@ class Game:
         flags = self.state.validate(cont)
         if not flags:
             self._remember(f"你来到了{dest}，说说这里。", cont)
+        note = self._with_tool_note("; ".join(flags), cont)
         text = res + cont
         if completed:
             text += (f"\n★ 七地走遍，取经完成！这是第 {self.progress.pilgrimages} "
                      "次走完。新的取经路开始了。")
         if earned:
             text += "\n（" + "、".join(earned) + "）"
-        return text, (1.0 if flags else 0.0), "; ".join(flags)
+        return text, (1.0 if flags else 0.0), note
 
     def look(self):
-        return self.state.look(""), 0.0, ""
+        res = self.state.look("")
+        self.save_world()
+        return res, 0.0, ""
 
     def take(self, item):
         res = self.state.take(item)
+        self.save_world()
         if "拾起了" in res:
             self.progress.collect(item)
         return res, (0.0 if "拾起了" in res else 1.0), ""
 
     def talk(self, name):
+        # 对话先是世界动作：人物开口（tick + 事件 + 落盘），再是模型续聊。
+        # 回话本身不变（仍是模型纯文本），人物那句留在世界日志里。
+        self.state.talk(name)
+        self.save_world()
         cont = self.generate(self.anchor_prompt(f"和{name}说说话。"), 24)
         flags = self.state.validate(cont)
         if not flags:
             self._remember(f"和{name}说说话。", cont)
-        return cont, (1.0 if flags else 0.0), "; ".join(flags)
+        return cont, (1.0 if flags else 0.0), self._with_tool_note(
+            "; ".join(flags), cont)
 
     def observation(self, step):
         """当前世界快照，写给桥接器看：和 v0.1.0 sidecar 的 observation
@@ -463,7 +544,7 @@ class App:
         self.log.tag_configure("bad", foreground=RED)
         self.log.tag_configure("note", foreground=CYAN_DIM)
 
-        # ---- 六页签：稿子里的走动 / 动作 / 问问题分段控件 + 卡册 + 视频 + 课程 ----
+        # ---- 七页签：稿子里的走动 / 动作 / 问问题分段控件 + 卡册 + 视频 + 课程 + 世界日志 ----
         nb = ttk.Notebook(self.root)
         nb.grid(row=4, column=0, sticky="ew", padx=8, pady=4)
         mf = ttk.Frame(nb)
@@ -481,6 +562,9 @@ class App:
         lf = ttk.Frame(nb)
         nb.add(lf, text="课程 LESSONS")
         self._build_lessons(lf)
+        wf = ttk.Frame(nb)
+        nb.add(wf, text="世界日志 LOG")
+        self._build_world_log(wf)
 
         for loc in LOCATIONS:
             b = ttk.Button(mf, text=loc, width=8,
@@ -571,8 +655,14 @@ class App:
         src = (f" 来源 {prov['source_sha256'][:12]}…"
                if prov and prov.get("source_sha256") else "（无来源元数据）")
         self._set_status(f"模型 {Path(ckpt).name}（{self.game.step} 步）已加载{src}，开始玩吧。")
-        self._log(f"欢迎来到小世界。你在{self.game.state.visitor_location}，"
-                  f"{self.game.state.day_night()}。")
+        if self.game.restored:
+            self._log(f"欢迎回来。你在{self.game.state.visitor_location}，"
+                      f"第{self.game.state.time_step}步"
+                      f"{self.game.state.day_night()}。世界还记得上次的事，"
+                      "日志页签里能看到。")
+        else:
+            self._log(f"欢迎来到小世界。你在{self.game.state.visitor_location}，"
+                      f"{self.game.state.day_night()}。")
         self._refresh_world()
         if self.game.presence_packs:
             self._log(f"在场就有：这次来了 {self.game.presence_packs} 包卡包，卡册页签里能开。")
@@ -583,6 +673,7 @@ class App:
             return
         self.game.me.set_persona(self.persona_var.get())
         self.game.me.set_intent(self.intent_var.get().strip())
+        self.game.save_world()  # 自我设定也是世界的一部分，改了就存
         self._log(f"你现在是{self.game.me.persona}。想：{self.intent_var.get().strip() or '（无）'}")
         self._refresh_world()
 
@@ -632,6 +723,36 @@ class App:
                 ttk.Button(frame, text=f"{verb}{name}", width=12,
                            command=lambda n=name, f=fn, v=verb: self._do(
                                f"{v}{n}", lambda: f(n))).pack(side="left", padx=2)
+        self._refresh_world_log()
+
+    def _build_world_log(self, parent):
+        """世界日志页签：世界记得的事，按发生顺序只读显示。
+        是记忆，不是任务清单：没有勾选、没有清除按钮、不记分——
+        只让玩家一眼看到世界记得。"""
+        ttk.Label(parent, text="世界记得最近 12 件事。不催你，不记分，"
+                              "只是发生过。").pack(anchor="w", padx=4, pady=(4, 0))
+        self.world_log_text = scrolledtext.ScrolledText(
+            parent, height=6, state="disabled", wrap="word",
+            bg=BG_PANEL, fg=TEXT_SOFT, font=FONT_MONO, relief="flat",
+            borderwidth=1, highlightbackground=BORDER, highlightthickness=1)
+        self.world_log_text.pack(fill="both", expand=True, padx=4, pady=4)
+
+    def _refresh_world_log(self):
+        if not self.game or not hasattr(self, "world_log_text"):
+            return
+        events = self.game.state.events
+        if events:
+            lines = [f"第{ws.int_to_zh(e['step'])}步{e['text']}"
+                     for e in events]
+            text = "\n".join(lines)
+        else:
+            text = "世界刚开始，还没发生什么事。走走看看，世界就记住了。"
+        w = self.world_log_text
+        w.configure(state="normal")
+        w.delete("1.0", "end")
+        w.insert("1.0", text)
+        w.configure(state="disabled")
+        w.see("end")
 
     def _build_album(self, parent):
         """卡册页签（v0.1.4）：60 张卡分人物 / 宝物 / 地点三类，

@@ -133,16 +133,74 @@ class WorldState:
         self.item_loc = dict(ITEMS)
         self.time_step = 0
         self.trace = []  # (工具， 参数， 结果， 执行后时间步），供探测报告用。
+        # 世界记得的事：最近 12 条 {"step", "kind", "text"}。
+        # kind 是 "tool"（一次有效的工具调用，结果原句）或 "clock"
+        # （昼夜翻转）。只记有效的事：没效果的调用不进记忆。
+        self.events = []
 
     # -- 时间（桩时钟：每四步换昼夜）-------------------------------------------
     def day_night(self) -> str:
         return "白天" if (self.time_step // 4) % 2 == 0 else "夜晚"
 
     def _tick(self) -> None:
+        before = self.day_night()
         self.time_step += 1
+        after = self.day_night()
+        if after != before:
+            self._event("clock", "天亮了。" if after == "白天" else "夜幕降临。")
 
-    def _record(self, tool: str, arg: str, result: str) -> str:
+    def _event(self, kind: str, text: str) -> None:
+        """记一件世界记得的事；只留最近 12 条。"""
+        self.events.append({"step": self.time_step, "kind": kind,
+                            "text": text})
+        del self.events[:-12]
+
+    def events_text(self, max_n: int = 3) -> str:
+        """最近 max_n 条事件，每条一行“第X步+结果”。
+        只用词表内字符（结果原句 + 中文数字步数），可直接进提示。"""
+        lines = [f"第{int_to_zh(e['step'])}步{e['text']}"
+                 for e in self.events[-max_n:]]
+        return "\n".join(lines)
+
+    def to_dict(self) -> dict:
+        """存档 v1：世界状态 + 事件（trace 是调试轨迹，不存）。"""
+        return {"version": 1,
+                "visitor_location": self.visitor_location,
+                "char_loc": dict(self.char_loc),
+                "item_loc": dict(self.item_loc),
+                "time_step": self.time_step,
+                "events": [dict(e) for e in self.events]}
+
+    @classmethod
+    def from_dict(cls, data):
+        """从存档恢复；字段缺失或不合法时按默认值回退，绝不抛错给界面。
+        未知地点/人物/物品一律忽略（只认 LOCATIONS/CHARACTERS/ITEMS）。"""
+        if not isinstance(data, dict):
+            raise ValueError("world state must be a dict")
+        loc = data.get("visitor_location")
+        st = cls(loc if loc in LOCATIONS else "取经路")
+        for name, l in (data.get("char_loc") or {}).items():
+            if name in CHARACTERS and l in LOCATIONS:
+                st.char_loc[name] = l
+        for name, l in (data.get("item_loc") or {}).items():
+            if name in ITEMS and (l in LOCATIONS or l == CARRIED):
+                st.item_loc[name] = l
+        try:
+            st.time_step = max(0, int(data.get("time_step", 0)))
+        except Exception:
+            st.time_step = 0
+        st.events = [e for e in (data.get("events") or [])
+                     if isinstance(e, dict)
+                     and isinstance(e.get("step"), int)
+                     and e.get("kind") in ("tool", "clock")
+                     and isinstance(e.get("text"), str)][-12:]
+        return st
+
+    def _record(self, tool: str, arg: str, result: str,
+                event: bool = False) -> str:
         self.trace.append((tool, arg, result, self.time_step))
+        if event:
+            self._event("tool", result)
         return result
 
     # -- 查询 -----------------------------------------------------------------
@@ -178,7 +236,8 @@ class WorldState:
             "查看", arg,
             f"{prefix}{loc}。{LOCATIONS[loc]}"
             f"在场人物{_join(self.present_characters(loc))}。"
-            f"可见物品{_join(self.present_items(loc))}。")
+            f"可见物品{_join(self.present_items(loc))}。",
+            event=True)
 
     def move(self, arg: str) -> str:
         dest = arg.strip()
@@ -193,7 +252,8 @@ class WorldState:
             self.char_loc[name] = dest
         self._tick()
         tail = f"{_join(followers)}随你同行。" if followers else ""
-        return self._record("移动", arg, f"你来到{dest}。{tail}")
+        return self._record("移动", arg, f"你来到{dest}。{tail}",
+                            event=True)
 
     def take(self, arg: str) -> str:
         item = arg.strip()
@@ -205,7 +265,7 @@ class WorldState:
             return self._record("拾取", arg, f"此地没有{item}。")
         self.item_loc[item] = CARRIED
         self._tick()
-        return self._record("拾取", arg, f"你拾起了{item}。")
+        return self._record("拾取", arg, f"你拾起了{item}。", event=True)
 
     def talk(self, arg: str) -> str:
         name = arg.strip()
@@ -214,7 +274,8 @@ class WorldState:
         if self.char_loc[name] != self.visitor_location:
             return self._record("对话", arg, f"{name}不在此处。")
         self._tick()
-        return self._record("对话", arg, f"{name}道。{CHARACTERS[name]['line']}")
+        return self._record("对话", arg, f"{name}道。{CHARACTERS[name]['line']}",
+                            event=True)
 
     def tools(self) -> dict:
         """ToolRouter 可直接挂的工具表（中文工具名）。"""

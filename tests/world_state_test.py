@@ -5,7 +5,8 @@
 运行：python3 tests/world_state_test.py
 全部断言通过则打印 ALL WORLD STATE TESTS PASSED。
 脚本循环用 agent_runtime.ScriptedLM，不加载模型权重；词表检查用
-d128 SFT 产物的 meta（只读 meta，不建模型）。
+游戏当前产品 s5100 的 meta（只读 meta，不建模型）。d128 产物已不在
+机器上，测试只依赖“一个字符词表”，不依赖具体某代产品。
 """
 import json
 import os
@@ -23,7 +24,7 @@ from omega_chat import dual_transformer_numpy as dtn
 from omega_chat.world_state import (CHARACTERS, ITEMS, LOCATIONS, WorldState,
                          int_to_zh, world_prompt)
 
-PRODUCT = Path(os.path.expanduser("~/workspace/dual_sft/out/dual_d128_sft.npz"))
+PRODUCT = Path(os.path.expanduser("~/workspace/dual_sft/out/generalist2_s5100.npz"))
 
 
 def _tok():
