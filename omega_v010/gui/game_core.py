@@ -34,10 +34,17 @@ LOCATIONS = list(ws.LOCATIONS)
 class Game:
     """不依赖界面的游戏逻辑：世界 + 模型 + 接地计分 + 存档。"""
 
-    def __init__(self, ckpt, data_dir=None):
-        self.ckpt = str(ckpt)
+    def __init__(self, ckpt, data_dir=None, provider=None):
+        """provider：外挂的文本生成提供方（例如 Ollama）。
+        给了就用它，不加载 .npz 权重；不给走原来的 NumPy 推理老路，
+        行为一字不改。"""
+        self.ckpt = str(ckpt) if ckpt is not None else None
+        self.provider = provider
         self.data_dir = Path(data_dir) if data_dir is not None else HERE
-        self.model, self.tok, self.step, self.arch = wl.load_world_model(self.ckpt)
+        if provider is not None:
+            self.model, self.tok, self.step, self.arch = None, None, 0, "ollama"
+        else:
+            self.model, self.tok, self.step, self.arch = wl.load_world_model(self.ckpt)
         # 世界记得你：先读 world_save.json，有就回到上次的世界（不是 S0）；
         # 没有或坏了才从 S0 开始。data_dir 也是测试用的隔离目录。
         saved_state, saved_me = wp.load_game(self.data_dir)
@@ -86,7 +93,25 @@ class Game:
         full = prefix + self._with_events(prompt)
         self._last_turn = {"prompt": full, "base_prompt": prompt,
                            "memory_examples": self.memory.examples()}
+        if self.provider is not None:
+            # 外挂提供方（Ollama）：整段提示原样发过去，system 里的协议
+            # 教学由提供方自己带；失败抛异常，外壳接住后 plain 报错。
+            return self.provider.generate(full, max_new)
         ids = self.tok.encode(full, add_bos=True)
+        try:
+            out = self.model.generate_cached(ids, max_new, temperature=0.0)
+        except Exception:
+            out = self.model.generate(ids, max_new_tokens=max_new,
+                                      temperature=0.0)
+        return self.tok.decode(out[len(ids):])
+
+    def generate_clean(self, prompt, max_new):
+        """考场专用：不拼记忆示例、不拼世界事件，提示原样送模型。
+        走当前提供方（Ollama）或 .npz 老路。考的是模型读当前状态
+        的本事，不该让上一局的记忆示例和事件混进卷子。"""
+        if self.provider is not None:
+            return self.provider.generate(prompt, max_new)
+        ids = self.tok.encode(prompt, add_bos=True)
         try:
             out = self.model.generate_cached(ids, max_new, temperature=0.0)
         except Exception:

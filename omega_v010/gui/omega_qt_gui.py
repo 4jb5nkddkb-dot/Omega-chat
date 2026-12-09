@@ -3,22 +3,27 @@
 """Omega 小世界 GUI — PySide6 外壳（水墨风）。
 
 和旧 tkinter 外壳（omega_world_gui.py）同一套逻辑层（game_core.Game），
-只重写表现层：7 个页签、地图、终端日志、走动/动作/问问题、卡册、视频、
-课程、世界日志、内核自动跑 12 步、存档读写，功能一一对上。存档格式
-（world_save.json、player_progress.json、gacha_progress.json、
-dialog_log.jsonl）原样保留，老存档照常读。
+只重写表现层。表现层是三页流程（QStackedWidget，不再用页签）：
+第一页选模型、第二页游戏种类、第三页玩法；内核自动跑 12 步、存档读写，
+功能和旧七页签一一对上。存档格式（world_save.json、player_progress.json、
+gacha_progress.json、dialog_log.jsonl）原样保留，老存档照常读；上次选
+的模型另记一个小文件 last_model.json（和 player_progress.json 同目录）。
 
 水墨主题：宣纸米白底、墨色字、朱砂点缀、留白；等宽字体只留在终端输出区；
 顶栏压成一行；封面（omega_v010/packaging/omega_cover_600x800.png，
 没有时用 gui/assets/cover_ink_600x800.png）做顶栏配图和窗口图标。
 LGPL 的 PySide6，不是 PyQt6。
 
-启动：python omega_qt_gui.py [--ckpt 模型.npz]（不给就弹文件框选模型）。
+启动：python omega_qt_gui.py [--ckpt 模型.npz]（给了且存在就预选，
+仍先显示选模型页；不给就自动发现 exe 目录 / _internal / 当前目录
+下的 *.npz，找不到才要手动浏览）。
 """
 import argparse
+import json
 import math
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -35,7 +40,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QMainWindow, QMessageBox, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy,
-                               QStatusBar, QTabWidget, QVBoxLayout, QWidget)
+                               QStackedWidget, QStatusBar, QVBoxLayout,
+                               QWidget)
 
 import agent_runtime as ar
 import world_state as ws  # 先于 world_anchor/world_loop 导入（见 game_core.py
@@ -49,6 +55,9 @@ from game_core import Game, LOCATIONS
 from player_progress import PlayerProgress
 import gacha as gz  # 抽卡：60 张卡池 + 开包经济（v0.1.4，见 gacha.py）
 import video_maker as vm  # 视频：输入提示词生成 MP4（v0.1.6，见 video_maker.py）
+import ollama_provider as op  # 本地服务提供方：Ollama（只用标准库 urllib）
+import benchmark as bm  # 模型成绩单：自动跑完记一条（benchmark_results.json）
+import exam as ex  # 考场 v1：同一张卷子，人机都考（exam_bank.jsonl）
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
@@ -99,11 +108,23 @@ QLineEdit, QComboBox {{ background: {INPUT_BG}; color: {INK};
     selection-background-color: #e8dcc4; }}
 QComboBox::drop-down {{ border: none; }}
 QCheckBox {{ color: {INK_SOFT}; }}
-QTabWidget::pane {{ border: 1px solid {BORDER}; background: {PAPER}; }}
-QTabBar::tab {{ background: {PAPER_PANEL}; color: {INK_SOFT};
-    border: 1px solid {BORDER}; border-bottom: none; padding: 6px 12px; }}
-QTabBar::tab:selected {{ background: {PAPER}; color: {VERMILION};
-    font-weight: bold; border-top: 2px solid {VERMILION}; }}
+QPushButton#bigCard {{ background: {CARD}; color: {INK};
+    border: 1px solid {BORDER}; border-radius: 4px; padding: 18px 10px;
+    font-size: 14pt; font-weight: bold; text-align: center; }}
+QPushButton#bigCard:hover {{ border-color: {VERMILION};
+    background: #f3e9d6; }}
+QPushButton#smallEntry {{ background: {PAPER}; color: {INK_SOFT};
+    border: 1px solid {BORDER}; border-radius: 3px; padding: 6px 14px; }}
+QPushButton#smallEntry:hover {{ color: {VERMILION};
+    border-color: {VERMILION}; }}
+QPushButton#modelCard {{ background: {CARD}; color: {INK};
+    border: 1px solid {BORDER}; border-radius: 4px; padding: 10px 14px;
+    font-size: 11pt; text-align: left; }}
+QPushButton#modelCard:hover {{ border-color: {VERMILION}; }}
+QPushButton#backBtn {{ background: {PAPER}; color: {INK_SOFT};
+    border: 1px solid {BORDER}; border-radius: 3px; padding: 5px 12px; }}
+QPushButton#backBtn:hover {{ color: {VERMILION};
+    border-color: {VERMILION}; }}
 QPlainTextEdit, QListWidget {{ background: {PAPER_PANEL}; color: {INK};
     border: 1px solid {BORDER}; selection-background-color: #e8dcc4; }}
 QScrollArea {{ border: none; background: {PAPER}; }}
@@ -145,6 +166,84 @@ def find_cover_wide():
         if p.is_file():
             return str(p)
     return None
+
+
+# ---- 选模型：自动发现 + 记住上次 ----
+def model_roots():
+    """找模型文件的三个目录：exe 所在目录、exe 目录下的 _internal、
+    当前工作目录。开发时（没打包）exe 目录就是本脚本所在目录。"""
+    if getattr(sys, "frozen", False):
+        root = Path(sys.executable).resolve().parent
+    else:
+        root = HERE
+    return [root, root / "_internal", Path.cwd()]
+
+
+def model_step(name):
+    """从文件名解析步数：generalist2_s5100.npz -> 5100；解析不出返回 None。"""
+    m = re.search(r"[sS](\d+)\.npz$", name)
+    return int(m.group(1)) if m else None
+
+
+def discover_models(roots=None):
+    """三个目录里找 *.npz，按路径去重，按步数从大到小排。
+    返回 [{path, name, step, size_mb}]；只列文件，不加载、不读内容。"""
+    found = {}
+    for d in (roots if roots is not None else model_roots()):
+        try:
+            if not Path(d).is_dir():
+                continue
+            for p in sorted(Path(d).glob("*.npz")):
+                found[p.resolve()] = p
+        except Exception:
+            continue
+    out = []
+    for p in found.values():
+        try:
+            size_mb = p.stat().st_size / (1024 * 1024)
+        except Exception:
+            size_mb = 0.0
+        out.append({"path": str(p), "name": p.name,
+                    "step": model_step(p.name), "size_mb": size_mb})
+    out.sort(key=lambda e: (e["step"] is None, -(e["step"] or 0), e["name"]))
+    return out
+
+
+def last_selection(data_dir=None):
+    """上次选的提供方+模型（last_model.json，和 player_progress.json
+    同目录）：("npz", 路径) 或 ("ollama", 模型名)。
+    文件丢了、坏了、指的模型不在了，都当没有。旧格式 {"last_ckpt": 路径}
+    当 ("npz", 路径) 读。"""
+    base = Path(data_dir) if data_dir is not None else HERE
+    try:
+        data = json.loads((base / "last_model.json").read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    if "last_ckpt" in data:
+        p = data.get("last_ckpt")
+        if p and Path(p).is_file():
+            return ("npz", str(Path(p)))
+        return None
+    kind, val = data.get("provider"), data.get("model")
+    if kind == "npz" and val and Path(val).is_file():
+        return ("npz", str(Path(val)))
+    if kind == "ollama" and val:
+        return ("ollama", val)
+    return None
+
+
+def remember_selection(sel, data_dir=None):
+    """记住这次选的提供方+模型；写盘失败不崩界面（只读目录等情况）。"""
+    base = Path(data_dir) if data_dir is not None else HERE
+    try:
+        (base / "last_model.json").write_text(
+            json.dumps({"provider": sel[0], "model": sel[1]},
+                       ensure_ascii=False),
+            encoding="utf-8")
+    except Exception:
+        pass
 
 
 class InkMapWidget(QWidget):
@@ -273,9 +372,12 @@ class InkMapWidget(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, ckpt=None, data_dir=None):
+    def __init__(self, ckpt=None, data_dir=None, auto_load=False):
         super().__init__()
         self.data_dir = data_dir
+        self.ckpt_arg = ckpt
+        # --auto（测试/脚本用）才自动进模型：平时启动只预选、不自动加载。
+        self._auto_load = bool(auto_load)
         self.setWindowTitle(f"Omega 小世界 {VERSION}")
         screen = QApplication.primaryScreen().availableGeometry()
         _h = min(880, max(620, screen.height() - 60))
@@ -294,19 +396,357 @@ class MainWindow(QMainWindow):
         self._video_result = None
         self._video_progress = None
         self.video_busy = False
+        # 三页流程的状态：当前玩法、自动玩是否已在进问一问时触发过。
+        self._current_kind = None
+        self._auto_started_once = False
+        self._models = []          # 第一页发现的模型 [{path, name, step, size_mb}]
+        self._selected_model = None  # 第一页当前高亮的模型 ("npz", path) / ("ollama", 名)
+        self._current_model = None  # 已加载的 ("npz", path) / ("ollama", 名)
+        self._current_model_display = "—"
+        self._run_recorded = True  # 没开跑就不记分；_run_begin 置 False
+        # 考场 v1 的状态：卷子只读一次；mode 是 None/"model"/"human"；
+        # _exam_current 是当前正在答的题（变体时是变体记录）。
+        self._exam_bank = None
+        self._exam_mode = None
+        self._exam_busy = False
+        self._exam_idx = 0
+        self._exam_current = None
+        self._exam_variant = False
+        self._exam_results = []
+        self._exam_prog = {"done": 0, "total": 0}
         self._build()
         self.setStatusBar(QStatusBar(self))
         self.statusBar().showMessage("正在准备…")
         self._set_enabled(False)
         QTimer.singleShot(200, lambda: self._startup(ckpt))
 
-    # ---- 界面搭建 ----
+    # ---- 界面搭建：三页流程（选模型 -> 游戏种类 -> 玩法）----
     def _build(self):
         central = QWidget(self)
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.stack = QStackedWidget()
+        layout.addWidget(self.stack, 1)
+        self.page_model = self._build_model_page()
+        self.page_kinds = self._build_kinds_page()
+        self.page_play = self._build_play_page()
+        self.stack.addWidget(self.page_model)
+        self.stack.addWidget(self.page_kinds)
+        self.stack.addWidget(self.page_play)
+        self.stack.setCurrentWidget(self.page_model)
+
+    # ---- 第一页：选模型 ----
+    def _build_model_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+        head = QHBoxLayout()
+        cover = find_cover_image()
+        if cover:
+            pm = QPixmap(cover)
+            thumb = QLabel()
+            thumb.setPixmap(pm.scaled(52, 70, Qt.KeepAspectRatio,
+                                      Qt.SmoothTransformation))
+            thumb.setStyleSheet(f"border: 1px solid {BORDER};")
+            head.addWidget(thumb)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(0)
+        t1 = QLabel("小世界")
+        t1.setObjectName("titleBig")
+        title_box.addWidget(t1)
+        t2 = QLabel("OMEGA · 取经 · 水墨文字冒险")
+        t2.setObjectName("titleSub")
+        title_box.addWidget(t2)
+        head.addLayout(title_box)
+        head.addStretch(1)
+        layout.addLayout(head)
+        hint = QLabel("先选一个模型，再进小世界。模型只在你自己的电脑上跑，不上传。")
+        hint.setStyleSheet(f"color: {INK_SOFT};")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        # 自带模型
+        layout.addWidget(self._section_label("自带模型"))
+        self.model_cards_box = QVBoxLayout()
+        self.model_cards_box.setSpacing(6)
+        layout.addLayout(self.model_cards_box)
+        self.model_empty_label = QLabel("正在找模型…")
+        self.model_empty_label.setStyleSheet(f"color: {INK_SOFT};")
+        layout.addWidget(self.model_empty_label)
+        self.model_cards = {}  # key（解析后路径） -> 卡片按钮
+        browse = QPushButton("浏览其他模型…")
+        browse.clicked.connect(self._browse_model)
+        layout.addWidget(browse)
+        # 本地服务 · Ollama
+        layout.addWidget(self._section_label("本地服务 · Ollama"))
+        self.ollama_status_label = QLabel("正在探测本地服务…")
+        self.ollama_status_label.setStyleSheet(f"color: {INK_SOFT};")
+        self.ollama_status_label.setWordWrap(True)
+        layout.addWidget(self.ollama_status_label)
+        self.ollama_cards_box = QVBoxLayout()
+        self.ollama_cards_box.setSpacing(6)
+        layout.addLayout(self.ollama_cards_box)
+        self.ollama_cards = {}  # 模型名 -> 卡片按钮
+        layout.addStretch(1)
+        return page
+
+    @staticmethod
+    def _section_label(text):
+        lab = QLabel(text)
+        lab.setStyleSheet(f"color: {INK_SOFT}; font-weight: bold;")
+        return lab
+
+    def _save_dir(self):
+        """存档目录：data_dir 给了就用它，否则是脚本所在目录。
+        last_model.json、benchmark_results.json 都放这里。"""
+        return Path(self.data_dir) if self.data_dir is not None else HERE
+
+    def _refresh_model_list(self, models=None):
+        """画第一页的自带模型卡片。models 不给就现场发现一次。"""
+        if models is None:
+            models = discover_models()
+        self._models = models
+        while self.model_cards_box.count():
+            w = self.model_cards_box.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        self.model_cards = {}
+        last = last_selection(self._save_dir())
+        for m in models:
+            key = str(Path(m["path"]).resolve())
+            step = f"{m['step']} 步" if m["step"] is not None else "步数未知"
+            text = f"{m['name']}\n{step} · {m['size_mb']:.0f} MB"
+            if last == ("npz", key) or (last and last[0] == "npz"
+                                        and str(Path(last[1]).resolve()) == key):
+                text += "（上次用过）"
+            b = QPushButton(text)
+            b.setObjectName("modelCard")
+            b.clicked.connect(lambda _c=False, p=m["path"]: self._select_model(("npz", p)))
+            self.model_cards_box.addWidget(b)
+            self.model_cards[key] = b
+        if last and last[0] == "npz":
+            self._mark_model_card(("npz", last[1]))
+        if models:
+            self.model_empty_label.setText("")
+            self.model_empty_label.hide()
+        else:
+            self.model_empty_label.setText(
+                "没找到自带模型：点下面“浏览其他模型…”选一个 .npz。")
+            self.model_empty_label.show()
+
+    def _refresh_ollama_list(self, models):
+        """画第一页的 Ollama 卡片。models 是 probe() 的结果：
+        None 表示没探到服务，[] 表示服务在但没装模型。"""
+        while self.ollama_cards_box.count():
+            w = self.ollama_cards_box.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        self.ollama_cards = {}
+        if models is None:
+            self.ollama_status_label.setText(
+                "未检测到本地服务（需先在电脑上装好 Ollama 并运行）。")
+            return
+        if not models:
+            self.ollama_status_label.setText(
+                "本地服务在，但还没装模型：先在 Ollama 里 pull 一个模型再来。")
+            return
+        self.ollama_status_label.setText(f"本地服务已连上，共 {len(models)} 个模型。")
+        last = last_selection(self._save_dir())
+        for m in models:
+            text = f"{m['name']}\n{op.format_size(m.get('size', 0))}"
+            if last == ("ollama", m["name"]):
+                text += "（上次用过）"
+            b = QPushButton(text)
+            b.setObjectName("modelCard")
+            b.clicked.connect(
+                lambda _c=False, n=m["name"]: self._select_model(("ollama", n)))
+            self.ollama_cards_box.addWidget(b)
+            self.ollama_cards[m["name"]] = b
+        if last and last[0] == "ollama":
+            self._mark_model_card(last)
+
+    def _on_ollama_probed(self, kind, val):
+        if kind == "ok":
+            self._refresh_ollama_list(val)
+        else:
+            self._refresh_ollama_list(None)
+            self._set_status(f"Ollama 探测失败：{val}")
+
+    def _mark_model_card(self, sel):
+        """高亮一张模型卡（自带或 Ollama），别的卡恢复原样。"""
+        kind, val = sel
+        for b in list(self.model_cards.values()) + list(self.ollama_cards.values()):
+            b.setProperty("current", False)
+            b.style().unpolish(b)
+            b.style().polish(b)
+        target = None
+        if kind == "npz":
+            target = self.model_cards.get(str(Path(val).resolve()))
+        else:
+            target = self.ollama_cards.get(val)
+        if target is not None:
+            target.setProperty("current", True)
+            target.style().unpolish(target)
+            target.style().polish(target)
+        self._selected_model = sel
+
+    def _select_model(self, sel):
+        """第一页点一张卡：高亮、记住、加载、进第二页。加载失败留在第一页
+        plain 报错，不退出。"""
+        self._mark_model_card(sel)
+        remember_selection(sel, self._save_dir())
+        self._load_selection(sel)
+
+    def _browse_model(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选一个模型产品（.npz）", str(HERE),
+            "NumPy 模型 (*.npz);;全部文件 (*.*)")
+        if not path:
+            return
+        key = str(Path(path).resolve())
+        if key not in self.model_cards:
+            try:
+                size_mb = Path(path).stat().st_size / (1024 * 1024)
+            except Exception:
+                size_mb = 0.0
+            self._refresh_model_list(self._models + [
+                {"path": path, "name": Path(path).name,
+                 "step": model_step(Path(path).name), "size_mb": size_mb}])
+        self._select_model(("npz", path))
+
+    def _run_bg(self, fn, done):
+        """后台线程跑 fn（可能是慢 HTTP），跑完回主线程调 done。
+        done 收到 ("ok", 结果) 或 ("err", 异常字符串）。照视频生成
+        那套 QTimer 轮询的写法，界面不卡。"""
+        box = {}
+
+        def _run():
+            try:
+                box["res"] = ("ok", fn())
+            except Exception as e:  # noqa: BLE001 - 后台异常要带回界面
+                box["res"] = ("err", f"{type(e).__name__}：{e}")
+
+        threading.Thread(target=_run, daemon=True).start()
+
+        def _poll():
+            if "res" not in box:
+                QTimer.singleShot(200, _poll)
+                return
+            done(*box["res"])
+
+        QTimer.singleShot(200, _poll)
+
+    # ---- 第二页：游戏种类 ----
+    def _build_kinds_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(10)
+        top = QHBoxLayout()
+        cover = find_cover_image()
+        if cover:
+            pm = QPixmap(cover)
+            thumb = QLabel()
+            thumb.setPixmap(pm.scaled(52, 70, Qt.KeepAspectRatio,
+                                      Qt.SmoothTransformation))
+            thumb.setStyleSheet(f"border: 1px solid {BORDER};")
+            top.addWidget(thumb)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(0)
+        t1 = QLabel("小世界")
+        t1.setObjectName("titleBig")
+        title_box.addWidget(t1)
+        t2 = QLabel("OMEGA · 取经 · 水墨文字冒险")
+        t2.setObjectName("titleSub")
+        title_box.addWidget(t2)
+        top.addLayout(title_box)
+        top.addStretch(1)
+        self.kinds_model_label = QLabel("模型：—")
+        self.kinds_model_label.setStyleSheet(f"color: {INK_SOFT};")
+        top.addWidget(self.kinds_model_label)
+        change = QPushButton("换模型")
+        change.clicked.connect(self._show_model_page)
+        top.addWidget(change)
+        layout.addLayout(top)
+        cards = QHBoxLayout()
+        cards.setSpacing(10)
+        self.kind_buttons = {}
+        for kind, title, sub in (
+                ("ask", "问一问", "进世界走走、问问、聊聊"),
+                ("video", "做视频", "一句话生成 5 秒视频"),
+                ("album", "抽卡", "开包、看卡册、打 Boss"),
+                ("exam", "考场", "同一张卷子，人机都考")):
+            b = QPushButton(f"{title}\n{sub}")
+            b.setObjectName("bigCard")
+            b.setMinimumHeight(120)
+            b.clicked.connect(lambda _c=False, k=kind: self._show_play(k))
+            cards.addWidget(b, 1)
+            self.kind_buttons[kind] = b
+        layout.addLayout(cards, 1)
+        small = QHBoxLayout()
+        small.addStretch(1)
+        for kind, title in (("lessons", "课程"), ("log", "世界日志"),
+                            ("bench", "成绩单")):
+            b = QPushButton(title)
+            b.setObjectName("smallEntry")
+            b.clicked.connect(lambda _c=False, k=kind: self._show_play(k))
+            small.addWidget(b)
+            self.kind_buttons[kind] = b
+        small.addStretch(1)
+        layout.addLayout(small)
+        layout.addStretch(1)
+        return page
+
+    # ---- 第三页：玩法（按种类进整页）----
+    def _build_play_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.play_stack = QStackedWidget()
+        layout.addWidget(self.play_stack, 1)
+        self.play_pages = {
+            "ask": self._build_ask_page(),
+            "album": self._play_page("抽卡", self._build_album_page()),
+            "video": self._play_page("做视频", self._build_video_page()),
+            "lessons": self._play_page("课程", self._build_lessons_page()),
+            "log": self._play_page("世界日志", self._build_world_log_page()),
+            "bench": self._play_page("成绩单", self._build_bench_page()),
+            "exam": self._play_page("考场", self._build_exam_page()),
+        }
+        for p in self.play_pages.values():
+            self.play_stack.addWidget(p)
+        return page
+
+    def _back_bar(self, title):
+        row = QHBoxLayout()
+        b = QPushButton("← 返回")
+        b.setObjectName("backBtn")
+        b.clicked.connect(self._show_kinds_page)
+        row.addWidget(b)
+        t = QLabel(title)
+        t.setObjectName("titleBig")
+        row.addWidget(t)
+        row.addStretch(1)
+        return row
+
+    def _play_page(self, title, content):
+        page = QWidget()
+        layout = QVBoxLayout(page)
         layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(4)
+        layout.addLayout(self._back_bar(title))
+        layout.addWidget(content, 1)
+        return page
+
+    # ---- 问一问页：原来的走动 + 动作 + 问问题合在一页 ----
+    def _build_ask_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(4)
+        layout.addLayout(self._back_bar("问一问"))
 
         # ---- 顶栏一行：封面小图 + 标题 + 人格 / 意图 + 记录对话 ----
         top = QHBoxLayout()
@@ -390,50 +830,8 @@ class MainWindow(QMainWindow):
         self.log.setMinimumHeight(60)
         layout.addWidget(self.log, 1)
 
-        # ---- 七页签 ----
-        self.tabs = QTabWidget()
-        layout.addWidget(self.tabs)
-        self._build_move_tab()
-        self._build_action_tab()
-        self._build_ask_tab()
-        self._build_album_tab()
-        self._build_video_tab()
-        self._build_lessons_tab()
-        self._build_world_log_tab()
-
-        # ---- 底栏：内核自动运行 + 停 + 状态 ----
-        bottom = QHBoxLayout()
-        self.auto_btn = QPushButton(">> 内核自动运行 · AUTO-RUN 12 STEPS")
-        self.auto_btn.setObjectName("autoBtn")
-        self.auto_btn.clicked.connect(self._auto_start)
-        bottom.addWidget(self.auto_btn)
-        self.stop_btn = QPushButton("停")
-        self.stop_btn.clicked.connect(self._auto_stop)
-        self.stop_btn.setEnabled(False)
-        bottom.addWidget(self.stop_btn)
-        self.auto_label = QLabel("")
-        self.auto_label.setStyleSheet(f"color: {INK_SOFT};")
-        bottom.addWidget(self.auto_label, 1)
-        layout.addLayout(bottom)
-
-    @staticmethod
-    def _pill(text, color):
-        lab = QLabel(text)
-        lab.setObjectName("pill")
-        lab.setStyleSheet(f"color: {color};")
-        return lab
-
-    def _set_enabled(self, on):
-        self.persona_cb.setEnabled(on)
-        self.auto_btn.setEnabled(on)
-
-    def _set_status(self, text):
-        self.statusBar().showMessage(text)
-
-    # ---- 页签 ----
-    def _build_move_tab(self):
-        page = QWidget()
-        row = QHBoxLayout(page)
+        # ---- 走动一行 ----
+        row = QHBoxLayout()
         row.setContentsMargins(4, 4, 4, 4)
         for loc in LOCATIONS:
             b = QPushButton(loc)
@@ -443,11 +841,10 @@ class MainWindow(QMainWindow):
             row.addWidget(b)
             self.move_buttons[loc] = b
         row.addStretch(1)
-        self.tabs.addTab(page, "走动 MOVE")
+        layout.addLayout(row)
 
-    def _build_action_tab(self):
-        page = QWidget()
-        row = QHBoxLayout(page)
+        # ---- 动作一行 ----
+        row = QHBoxLayout()
         row.setContentsMargins(4, 4, 4, 4)
         b = QPushButton("查看")
         b.setFixedWidth(72)
@@ -458,11 +855,10 @@ class MainWindow(QMainWindow):
         self.talk_box = QHBoxLayout()
         row.addLayout(self.talk_box)
         row.addStretch(1)
-        self.tabs.addTab(page, "动作 ACTION")
+        layout.addLayout(row)
 
-    def _build_ask_tab(self):
-        page = QWidget()
-        row = QHBoxLayout(page)
+        # ---- 问问题一行 ----
+        row = QHBoxLayout()
         row.setContentsMargins(4, 4, 4, 4)
         self.ask_buttons = []
         for qi, q in enumerate(wsp.QUESTIONS):
@@ -478,9 +874,437 @@ class MainWindow(QMainWindow):
         send.clicked.connect(self._ask_free)
         row.addWidget(send)
         row.addStretch(1)
-        self.tabs.addTab(page, "问问题 ASK")
+        layout.addLayout(row)
 
-    def _build_album_tab(self):
+        # ---- 底栏：内核自动运行 + 停 + 状态 ----
+        bottom = QHBoxLayout()
+        self.auto_btn = QPushButton(">> 内核自动运行 · AUTO-RUN 12 STEPS")
+        self.auto_btn.setObjectName("autoBtn")
+        self.auto_btn.clicked.connect(self._auto_start)
+        bottom.addWidget(self.auto_btn)
+        self.stop_btn = QPushButton("停")
+        self.stop_btn.clicked.connect(self._auto_stop)
+        self.stop_btn.setEnabled(False)
+        bottom.addWidget(self.stop_btn)
+        self.auto_label = QLabel("")
+        self.auto_label.setStyleSheet(f"color: {INK_SOFT};")
+        bottom.addWidget(self.auto_label, 1)
+        layout.addLayout(bottom)
+        return page
+
+    # ---- 页间导航 ----
+    def _show_model_page(self):
+        if self.busy:
+            self._set_status("模型在想，等一下再换。")
+            return
+        self.stack.setCurrentWidget(self.page_model)
+        self._current_kind = None
+
+    def _show_kinds_page(self):
+        if self.busy:
+            self._set_status("模型在想，等一下再走。")
+            return
+        if self.game is not None:
+            self.kinds_model_label.setText(f"模型：{self._current_model_display}")
+        self.stack.setCurrentWidget(self.page_kinds)
+        self._current_kind = None
+
+    def _show_play(self, kind):
+        """进第三页的某一种玩法。问一问第一次进时触发自动玩（静默：
+        没桥接器就不跑，不弹框；按钮随时能再跑）。"""
+        if self.busy:
+            self._set_status("模型在想，等一下再走。")
+            return
+        self._current_kind = kind
+        self.play_stack.setCurrentWidget(self.play_pages[kind])
+        self.stack.setCurrentWidget(self.page_play)
+        if kind == "bench":
+            self._refresh_bench()
+        if kind == "exam":
+            self._refresh_exam()
+        if kind == "ask" and self.game is not None and not self._auto_started_once:
+            self._auto_started_once = True
+            if ka.find_bridge() is not None:
+                self._auto_start()
+            else:
+                self._set_status("自动玩未启动：没有找到桥接器。")
+
+    # ---- 成绩单 ----
+    def _build_bench_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.addWidget(QLabel("成绩单：每次内核自动跑完记一条，只记游戏里实测到的数。"))
+        self.bench_text = QPlainTextEdit()
+        self.bench_text.setReadOnly(True)
+        layout.addWidget(self.bench_text, 1)
+        self._refresh_bench()
+        return page
+
+    def _refresh_bench(self):
+        if not hasattr(self, "bench_text"):
+            return
+        runs = bm.auto_runs(
+            bm.load_results(self._save_dir() / bm.RESULTS_FILE)["runs"])
+        lines = []
+        best = bm.best_by_model(runs)
+        if best:
+            lines.append("各模型最好成绩：")
+            for model in sorted(best):
+                lines.append(f"  {model}：{bm.format_record_line(best[model])}")
+            lines.append("")
+        if runs:
+            lines.append("历史跑分（新的在前）：")
+            for r in reversed(runs):
+                lines.append(f"  {bm.format_record_line(r)}")
+        else:
+            lines.append("还没跑过分：进“问一问”跑一次内核自动玩，跑完就记一条。")
+        self.bench_text.setPlainText("\n".join(lines))
+
+    def _run_begin(self):
+        """一次自动跑开始：记下起手分和各题型起手数，跑完算增量。"""
+        self._run_correct0 = self.game.correct
+        self._run_total0 = self.game.total
+        self._run_q = {0: [0, 0], 1: [0, 0], 2: [0, 0], 3: [0, 0]}
+        self._run_steps = 0
+        self._run_recorded = False
+
+    def _run_tally(self, label, err):
+        """内核一步的题型记分：只有问答步才进 Q0-Q3；走动/拾取/对话只算总分。
+        分母是实测问到的次数，不凑 3。"""
+        qi = None
+        for prefix in ("[observe] ", "[stabilize] "):
+            if label.startswith(prefix):
+                q = label[len(prefix):]
+                if q in wsp.QUESTIONS:
+                    qi = wsp.QUESTIONS.index(q)
+        if label == "[exploit] 问在场人物":
+            qi = 1
+        self._run_steps += 1
+        if qi is not None:
+            self._run_q[qi][1] += 1
+            if err == 0.0:
+                self._run_q[qi][0] += 1
+
+    def _run_finish_record(self):
+        """一次自动跑结束：写一条成绩记录（benchmark_results.json）。
+        一步都没跑成就什么都不记；同一次跑只记一条。"""
+        if getattr(self, "_run_recorded", True) or self.game is None:
+            return None
+        if self._run_steps == 0:
+            self._run_recorded = True
+            return None
+        self._run_recorded = True
+        record = {
+            "kind": "auto",
+            "provider": self._current_model[0],
+            "model": self._current_model_display,
+            "model_name": self._current_model[1],
+            "time": time.strftime("%Y-%m-%d %H:%M"),
+            "steps": self._run_steps,
+            "correct": self.game.correct - self._run_correct0,
+            "q": {str(k): v for k, v in self._run_q.items()},
+        }
+        bm.append_run(self._save_dir() / bm.RESULTS_FILE, record)
+        return record
+
+    def _show_scorecard(self, record):
+        """跑完在问一问页展示本次成绩：本次分数 + 该模型之前最好的一次。"""
+        runs = bm.auto_runs(
+            bm.load_results(self._save_dir() / bm.RESULTS_FILE)["runs"])
+        prev = [r for r in runs if r is not record]
+        best = bm.best_by_model(prev).get(record["model"])
+        msg = f"本次成绩：{bm.format_record_line(record)}"
+        if best is not None:
+            msg += f"\n该模型历史最好：{bm.format_record_line(best)}"
+        else:
+            msg += "\n这是该模型的第一次跑分。"
+        self._log(f"成绩单——{msg}")
+        QMessageBox.information(self, "成绩单", msg)
+        self._refresh_bench()
+
+    # ---- 考场 v1：同一张卷子，人机都考 ----
+    def _build_exam_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 4, 4, 4)
+        self.exam_info = QLabel(
+            f"卷子 {ex.PAPER_ID} · 24 道 · Q0 在哪 / Q1 在场人物 / "
+            "Q2 随身物品 / Q3 白天黑夜，各 6 道。答对才出变体，"
+            "两道都对才算过；变体只改一个字段。")
+        self.exam_info.setWordWrap(True)
+        layout.addWidget(self.exam_info)
+        row = QHBoxLayout()
+        self.exam_model_btn = QPushButton("开始测评（模型）")
+        self.exam_model_btn.clicked.connect(self._exam_start_model)
+        row.addWidget(self.exam_model_btn)
+        self.exam_human_btn = QPushButton("人来考")
+        self.exam_human_btn.clicked.connect(self._exam_start_human)
+        row.addWidget(self.exam_human_btn)
+        self.exam_progress = QLabel("")
+        self.exam_progress.setStyleSheet(f"color: {INK_SOFT};")
+        row.addWidget(self.exam_progress, 1)
+        layout.addLayout(row)
+        self.exam_result = QLabel("")
+        self.exam_result.setWordWrap(True)
+        layout.addWidget(self.exam_result)
+        self.exam_question = QLabel("")
+        self.exam_question.setWordWrap(True)
+        self.exam_question.setStyleSheet(
+            f"border: 1px solid {BORDER}; padding: 6px;")
+        layout.addWidget(self.exam_question)
+        grid = QGridLayout()
+        self._exam_option_buttons = []
+        for i in range(4):
+            b = QPushButton("")
+            b.setVisible(False)
+            b.clicked.connect(lambda _c=False, idx=i:
+                              self._exam_human_answer(
+                                  self._exam_option_buttons[idx].text()))
+            grid.addWidget(b, i // 2, i % 2)
+            self._exam_option_buttons.append(b)
+        layout.addLayout(grid)
+        layout.addWidget(QLabel("人机对照（同一张卷子，最新的一次）："))
+        self.exam_cmp_text = QPlainTextEdit()
+        self.exam_cmp_text.setReadOnly(True)
+        layout.addWidget(self.exam_cmp_text, 1)
+        return page
+
+    def _exam_bank_load(self):
+        """卷子只读一次；读不到或不合法就 plain 报错，考场停在原地。"""
+        if self._exam_bank is not None:
+            return self._exam_bank
+        try:
+            self._exam_bank = ex.load_bank()
+        except Exception as e:  # noqa: BLE001 - 题库坏了不能崩游戏
+            self._exam_bank = None
+            self.exam_info.setText(f"题库打不开，考场先歇着：{e}")
+            return None
+        return self._exam_bank
+
+    def _exam_start_model(self):
+        """模型考卷子：当前选中的提供方逐题生成作答，后台跑，界面不卡。
+        跑的是捕获的 game（中途换模型不影响这张卷子）。"""
+        if self._exam_busy:
+            return
+        if self.game is None:
+            self._set_status("先回第一页选个模型。")
+            return
+        bank = self._exam_bank_load()
+        if bank is None:
+            return
+        game = self.game
+        sel = self._current_model
+        display = self._current_model_display
+        self._exam_busy = True
+        self._exam_mode = "model"
+        self._exam_prog = {"done": 0, "total": len(bank)}
+        self.exam_model_btn.setEnabled(False)
+        self.exam_human_btn.setEnabled(False)
+        for b in self._exam_option_buttons:
+            b.setVisible(False)
+        self.exam_result.setText("")
+        self.exam_question.setText("模型在读卷子…")
+        box = {}
+
+        def _run():
+            try:
+                box["res"] = ("ok", ex.run_paper(
+                    lambda p, m: game.generate_clean(p, m), bank,
+                    on_progress=lambda d, t: self._exam_prog.update(
+                        done=d, total=t)))
+            except Exception as e:  # noqa: BLE001 - 后台异常带回界面
+                box["res"] = ("err", f"{type(e).__name__}：{e}")
+
+        threading.Thread(target=_run, daemon=True).start()
+
+        def _poll():
+            done = self._exam_prog["done"]
+            total = self._exam_prog["total"]
+            self.exam_progress.setText(f"模型在考：第 {done}/{total} 道")
+            if done < total:
+                q = bank[done]
+                self.exam_question.setText(
+                    ex.prompt_of(q) + f"\n（{q['id']} · {q['type']}）")
+            if "res" not in box:
+                QTimer.singleShot(300, _poll)
+                return
+            self._exam_model_done(sel, display, *box["res"])
+
+        QTimer.singleShot(300, _poll)
+
+    def _exam_model_done(self, sel, display, kind, val):
+        self._exam_busy = False
+        self._exam_mode = None
+        self.exam_model_btn.setEnabled(True)
+        self.exam_human_btn.setEnabled(True)
+        self.exam_progress.setText("")
+        if kind != "ok":
+            self.exam_result.setText(
+                f"测评出错：{val}（模型服务断了？回第一页换个模型再试。）")
+            self._log(f"考场测评出错：{val}")
+            return
+        record = self._exam_save_record(sel, display, val)
+        self.exam_result.setText(f"模型 {display}：{ex.score_lines(val)}")
+        self.exam_question.setText("卷子跑完了，分数在上面，人机对照在下面。")
+        self._log(f"考场——模型 {display}：{ex.score_lines(val)}")
+        self._refresh_exam()
+
+    def _exam_save_record(self, sel, display, result):
+        """一张卷子的成绩写进 benchmark_results.json（和自动跑同文件，
+        kind 区分：exam 是卷子，auto 是 12 步循环）。"""
+        record = {
+            "kind": "exam",
+            "paper": ex.PAPER_ID,
+            "provider": sel[0] if sel else "?",
+            "model": display,
+            "model_name": sel[1] if sel else "?",
+            "time": time.strftime("%Y-%m-%d %H:%M"),
+            "steps": result["total"],
+            "correct": result["correct"],
+            "q": {str(k): v for k, v in result["q"].items()},
+            "invalid": result.get("invalid", 0),
+        }
+        bm.append_run(self._save_dir() / bm.RESULTS_FILE, record)
+        return record
+
+    def _exam_start_human(self):
+        """人来考：点选作答。变体规则和模型一样——原题点对了才出变体，
+        两道都对才算过；人机对照才可比。"""
+        if self._exam_busy:
+            return
+        bank = self._exam_bank_load()
+        if bank is None:
+            return
+        self._exam_busy = True
+        self._exam_mode = "human"
+        self._exam_idx = 0
+        self._exam_variant = False
+        self._exam_current = bank[0]
+        self._exam_results = []
+        self.exam_model_btn.setEnabled(False)
+        self.exam_human_btn.setEnabled(False)
+        self.exam_result.setText("")
+        self._exam_show_human_question()
+
+    def _exam_show_human_question(self):
+        q = self._exam_current
+        tag = " · 变体（只改了一个地方）" if self._exam_variant else ""
+        self.exam_question.setText(
+            ex.prompt_of(q) + f"\n（{q['id']} · {q['type']}{tag}）")
+        self.exam_progress.setText(
+            f"人来考：第 {self._exam_idx + 1}/{len(self._exam_bank)} 道"
+            + (" · 变体" if self._exam_variant else ""))
+        opts = ex.options_for(q)
+        for b, text in zip(self._exam_option_buttons, opts):
+            b.setText(text)
+            b.setVisible(True)
+            b.setEnabled(True)
+
+    def _exam_human_answer(self, opt):
+        if self._exam_mode != "human" or self._exam_current is None:
+            return
+        bank = self._exam_bank
+        q = self._exam_current
+        if opt == q["answer"] and not self._exam_variant:
+            # 原题点对了，出变体；变体也对了才算过。
+            self._exam_current = ex.apply_variant(bank[self._exam_idx])
+            self._exam_variant = True
+            self._exam_show_human_question()
+            return
+        passed = opt == q["answer"]  # 变体对了才算过
+        invalid = self._exam_variant and not passed
+        self._exam_results.append(
+            {"id": bank[self._exam_idx]["id"],
+             "type": bank[self._exam_idx]["type"],
+             "ok": passed, "invalid": invalid})
+        self._exam_idx += 1
+        self._exam_variant = False
+        if self._exam_idx >= len(bank):
+            self._exam_human_finish()
+            return
+        self._exam_current = bank[self._exam_idx]
+        self._exam_show_human_question()
+
+    def _exam_human_finish(self):
+        bank = self._exam_bank
+        q = {str(i): [0, ex.N_PER_TYPE] for i in range(4)}
+        correct = 0
+        invalid = 0
+        for r in self._exam_results:
+            qi = ex.TYPES.index(r["type"])
+            if r["ok"]:
+                correct += 1
+                q[str(qi)][0] += 1
+            if r["invalid"]:
+                invalid += 1
+        result = {"paper": ex.PAPER_ID, "total": len(bank),
+                  "correct": correct, "invalid": invalid, "q": q}
+        self._exam_save_record(("human", "人"), "人", result)
+        self._exam_busy = False
+        self._exam_mode = None
+        self._exam_current = None
+        self.exam_model_btn.setEnabled(True)
+        self.exam_human_btn.setEnabled(True)
+        self.exam_progress.setText("")
+        for b in self._exam_option_buttons:
+            b.setVisible(False)
+        self.exam_result.setText(f"人：{ex.score_lines(result)}")
+        self.exam_question.setText("你考完了，分数在上面，人机对照在下面。")
+        self._log(f"考场——人：{ex.score_lines(result)}")
+        self._refresh_exam()
+
+    def _refresh_exam(self):
+        """人机对照：同一张卷子，模型最新一次和人最新一次并排。"""
+        if not hasattr(self, "exam_cmp_text"):
+            return
+        self._exam_bank_load()
+        runs = bm.exam_runs(
+            bm.load_results(self._save_dir() / bm.RESULTS_FILE)["runs"])
+        runs = [r for r in runs if r.get("paper") == ex.PAPER_ID]
+        model_runs = [r for r in runs if r.get("provider") != "human"]
+        human_runs = [r for r in runs if r.get("provider") == "human"]
+        lines = [f"人机对照（卷子 {ex.PAPER_ID}）："]
+
+        def _line(label, r):
+            q = r.get("q") or {}
+            parts = []
+            for i in range(4):
+                v = q.get(str(i)) or q.get(i) or [0, 0]
+                parts.append(f"Q{i} {v[0]}/{v[1]}")
+            s = (f"  {label} · {r.get('time', '?')}："
+                 f"总分 {r.get('correct', 0)}/{r.get('steps', 0)}，"
+                 + "、".join(parts))
+            if r.get("invalid"):
+                s += f"，变体失效 {r['invalid']} 道"
+            return s
+
+        if model_runs:
+            lines.append(_line(f"模型 {model_runs[-1].get('model', '?')}",
+                               model_runs[-1]))
+        else:
+            lines.append("  模型还没考过这张卷子：点“开始测评（模型）”。")
+        if human_runs:
+            lines.append(_line("人", human_runs[-1]))
+        else:
+            lines.append("  人还没考过这张卷子：点“人来考”。")
+        self.exam_cmp_text.setPlainText("\n".join(lines))
+
+    @staticmethod
+    def _pill(text, color):
+        lab = QLabel(text)
+        lab.setObjectName("pill")
+        lab.setStyleSheet(f"color: {color};")
+        return lab
+
+    def _set_enabled(self, on):
+        self.persona_cb.setEnabled(on)
+        self.auto_btn.setEnabled(on)
+
+    def _set_status(self, text):
+        self.statusBar().showMessage(text)
+
+    def _build_album_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -549,9 +1373,9 @@ class MainWindow(QMainWindow):
         scroll_layout.addWidget(bframe)
         scroll.setWidget(scroll_content)
         layout.addWidget(scroll, 1)
-        self.tabs.addTab(page, "卡册 ALBUM")
+        return page
 
-    def _build_video_tab(self):
+    def _build_video_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -581,9 +1405,9 @@ class MainWindow(QMainWindow):
         brow.addWidget(b2)
         lrow.addLayout(brow)
         layout.addLayout(lrow)
-        self.tabs.addTab(page, "视频 VIDEO")
+        return page
 
-    def _build_lessons_tab(self):
+    def _build_lessons_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -599,14 +1423,14 @@ class MainWindow(QMainWindow):
         if self.lesson_dir is None:
             layout.addWidget(QLabel("课程文件夹没找到：这次安装没带课程，"
                                     "游戏其他玩法不受影响。"))
-            self.tabs.addTab(page, "课程 LESSONS")
+            return page
             return
         try:
             sys.path.insert(0, str(self.lesson_dir))
             import track_viewer as ltv
         except Exception as e:
             layout.addWidget(QLabel(f"课程读不出来：{e}"))
-            self.tabs.addTab(page, "课程 LESSONS")
+            return page
             return
         self.lesson_tv = ltv
         self.lesson_manifest = ltv.load_manifest(
@@ -643,9 +1467,9 @@ class MainWindow(QMainWindow):
         layout.addLayout(bottom)
         self._refresh_lessons()
         self._select_lesson(0)
-        self.tabs.addTab(page, "课程 LESSONS")
+        return page
 
-    def _build_world_log_tab(self):
+    def _build_world_log_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -654,45 +1478,75 @@ class MainWindow(QMainWindow):
         self.world_log_text = QPlainTextEdit()
         self.world_log_text.setReadOnly(True)
         layout.addWidget(self.world_log_text, 1)
-        self.tabs.addTab(page, "世界日志 LOG")
+        return page
 
 
     # ---- 启动 / 状态刷新 ----
     def _startup(self, ckpt):
-        if ckpt is None:
-            path, _ = QFileDialog.getOpenFileName(
-                self, "选一个模型产品（.npz）", str(HERE),
-                "NumPy 模型 (*.npz);;全部文件 (*.*)")
-            if not path:
-                QMessageBox.information(self, "Omega 小世界", "没有选模型，退出。")
-                self.close()
-                return
-            ckpt = path
-        self._set_status(f"正在加载模型 {Path(ckpt).name}…")
+        """启动后只做第一页：发现自带模型、探测 Ollama、预选。
+        --ckpt 给了且存在就预选它；否则预选上次用的。都不自动加载，
+        点卡才进；--auto（测试用）才自动进预选的那个。"""
+        self._refresh_model_list()
+        self._run_bg(op.probe, self._on_ollama_probed)
+        preselect = None
+        if ckpt is not None and Path(ckpt).is_file():
+            preselect = ("npz", str(Path(ckpt)))
+        else:
+            last = last_selection(self._save_dir())
+            if last is not None:
+                kind, val = last
+                if kind == "npz" and Path(val).is_file():
+                    preselect = last
+                elif kind == "ollama":
+                    preselect = last  # Ollama 卡还没探回来，高亮等探到后再补
+        if preselect is not None:
+            self._selected_model = preselect
+            if preselect[0] == "npz":
+                self._mark_model_card(preselect)
+        if self._auto_load and preselect is not None and preselect[0] == "npz":
+            self._select_model(preselect)
+        self._set_status("选一个模型，开始玩吧。")
+
+    def _load_selection(self, sel):
+        """加载选中的提供方+模型：自带 .npz 走 Game 老路；Ollama 走 HTTP。
+        正在自动玩就先停掉。加载失败留在第一页 plain 报错，不退出。"""
+        if self.auto_running:
+            self._kernel_finish()
+        kind, val = sel
+        self._set_status(f"正在加载模型 {val}…")
         try:
-            self.game = Game(ckpt, data_dir=self.data_dir)
+            if kind == "ollama":
+                provider = op.OllamaProvider(val)
+                self.game = Game(None, data_dir=self.data_dir, provider=provider)
+                display = provider.display_name
+            else:
+                self.game = Game(val, data_dir=self.data_dir)
+                display = f"{Path(val).name}（{self.game.step} 步）"
         except Exception as e:
             QMessageBox.critical(self, "加载失败", f"模型加载失败：\n{e}")
-            self.close()
+            self._set_status("模型加载失败，换一个试试。")
             return
+        self._current_model = sel
+        self._current_model_display = display
         self.map_widget.set_game(self.game)
         self._set_enabled(True)
         prov = getattr(self.game.model, "provenance", None)
         src = (f" 来源 {prov['source_sha256'][:12]}…"
-               if prov and prov.get("source_sha256") else "（无来源元数据）")
-        self._set_status(f"模型 {Path(ckpt).name}（{self.game.step} 步）已加载{src}，开始玩吧。")
+               if prov and prov.get("source_sha256") else "")
+        self._set_status(f"模型 {display}已加载{src}，开始玩吧。")
         if self.game.restored:
             self._log(f"欢迎回来。你在{self.game.state.visitor_location}，"
                       f"第{self.game.state.time_step}步"
                       f"{self.game.state.day_night()}。世界还记得上次的事，"
-                      "日志页签里能看到。")
+                      "日志页里能看到。")
         else:
             self._log(f"欢迎来到小世界。你在{self.game.state.visitor_location}，"
                       f"{self.game.state.day_night()}。")
         self._refresh_world()
         if self.game.presence_packs:
-            self._log(f"在场就有：这次来了 {self.game.presence_packs} 包卡包，卡册页签里能开。")
+            self._log(f"在场就有：这次来了 {self.game.presence_packs} 包卡包，卡册页里能开。")
         self._refresh_video()
+        self._show_kinds_page()
 
     def _apply_self(self):
         if not self.game:
@@ -891,14 +1745,27 @@ class MainWindow(QMainWindow):
     def _do(self, label, fn):
         if not self.game or self.busy:
             return
+        game = self.game
         self.busy = True
         self._set_status(f"{label}…（模型在想）")
         QApplication.processEvents()
+        if game.provider is not None:
+            # Ollama：一轮 HTTP 可能要几秒，后台跑，界面不卡；
+            # 中途服务断了在终端区 plain 报错，仍能回第一页换模型。
+            self._run_bg(fn, lambda k, v: self._do_done(game, label, k, v))
+            return
         try:
             reply, err, note = fn()
         except Exception as e:
             reply, err, note = f"出错了：{e}", 1.0, ""
-        self.game.record(label, reply, err, note)
+        self._do_done(game, label, "ok", (reply, err, note))
+
+    def _do_done(self, game, label, kind, val):
+        if kind == "ok":
+            reply, err, note = val
+        else:
+            reply, err, note = f"出错了：{val}", 1.0, ""
+        game.record(label, reply, err, note)
         mark = "✓ 答对" if err == 0.0 else "✗ 答错"
         self._log(f"你：{label}")
         self._log(f"欧米伽：{reply}  [{mark}]" + (f"（{note}）" if note else ""))
@@ -1130,6 +1997,7 @@ class MainWindow(QMainWindow):
         self.auto_left = steps
         self._k_step = 1
         self._k_deadline = time.time() + ka.ACTION_TIMEOUT_SECS
+        self._run_begin()  # 成绩单：记下起手分，跑完算这一次的增量
         self.auto_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.auto_label.setText(f"内核自动玩：剩 {self.auto_left} 步")
@@ -1164,7 +2032,29 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(300, self._kernel_tick)
             return
         raw = self.driver.last_raw_action
+        if self.game.provider is not None:
+            # Ollama：内核这一步的生成放后台，界面不卡；回来再走同一套收尾。
+            game = self.game
+            self._run_bg(lambda: game.run_kernel_action(action),
+                         lambda k, v: self._kernel_after_action(k, v, action, raw))
+            return
         label, reply, err, note = self.game.run_kernel_action(action)
+        self._kernel_step_done(label, reply, err, note, action, raw, step)
+
+    def _kernel_after_action(self, kind, val, action, raw):
+        if not self.auto_running:
+            return
+        if kind != "ok":
+            self._log(f"内核这一步没跑成：{val}")
+            self._set_status("模型服务断了，自动玩停止；回第一页换个模型再试。")
+            self._kernel_finish()
+            return
+        label, reply, err, note = val
+        self._kernel_step_done(label, reply, err, note, action, raw, self._k_step)
+
+    def _kernel_step_done(self, label, reply, err, note, action, raw, step):
+        """内核一步的收尾（同步/异步共用）：新状态和接地分交回桥接器，
+        记分、记成绩单、写终端、约下一步。"""
         self.game.last_reply = reply
         self.game.last_err = err
         # 先写新状态的观察，再写本步的结果：桥接器下一步读到的永远是新状态。
@@ -1172,6 +2062,7 @@ class MainWindow(QMainWindow):
         self.driver.write_outcome(step, action, reply, err, note)
         self.driver.record_step(step, action, err, reply)
         self.game.record(f"[内核]{label}", reply, err, note)
+        self._run_tally(label, err)
         mark = "✓ 答对" if err == 0.0 else "✗ 答错"
         extra = f"（内核给了白名单外的动作 {raw}，按 noop 处理）" if raw != action else ""
         self._log(f"内核选了 {action}：{label}{extra}")
@@ -1192,6 +2083,9 @@ class MainWindow(QMainWindow):
         self.stop_btn.setEnabled(False)
         self.auto_label.setText("")
         self._set_status("就绪。")
+        record = self._run_finish_record()
+        if record is not None:
+            self._show_scorecard(record)
         self._log(f"内核自动玩结束：答对 {self.game.correct} / {self.game.total}。")
 
     def _auto_stop(self):
@@ -1208,7 +2102,7 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(INK_QSS)
-    win = MainWindow(ckpt=args.ckpt)
+    win = MainWindow(ckpt=args.ckpt, auto_load=args.auto > 0)
     win.show()
     if args.auto:
         def _kick():

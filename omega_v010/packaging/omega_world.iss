@@ -4,7 +4,8 @@
 ; the GUI writes dialog_log.jsonl and run_kernel/ next to the exe, so the
 ; folder must stay writable — install to {localappdata}, not Program Files.
 ; Pass /DBUNDLE_MODEL=1 when the .npz was bundled; the Start Menu shortcut
-; then launches with --ckpt so the first run is one click, no file picker.
+; launches plain (no --ckpt): the first page is the model picker, and it
+; auto-discovers the bundled model next to the exe / in _internal.
 
 #define AppVersion "0.1.7"
 #ifndef BundleModel
@@ -32,8 +33,8 @@ Source: "..\..\dist\OmegaWorld\*"; DestDir: "{app}"; Flags: ignoreversion recurs
 
 [Icons]
 #if BundleModel == "1"
-Name: "{group}\Omega 小世界"; Filename: "{app}\OmegaWorld.exe"; Parameters: "--ckpt ""{app}\{#ModelFile}"""; WorkingDir: "{app}"
-Name: "{autodesktop}\Omega 小世界"; Filename: "{app}\OmegaWorld.exe"; Parameters: "--ckpt ""{app}\{#ModelFile}"""; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\Omega 小世界"; Filename: "{app}\OmegaWorld.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\Omega 小世界"; Filename: "{app}\OmegaWorld.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 #else
 Name: "{group}\Omega 小世界"; Filename: "{app}\OmegaWorld.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\Omega 小世界"; Filename: "{app}\OmegaWorld.exe"; WorkingDir: "{app}"; Tasks: desktopicon

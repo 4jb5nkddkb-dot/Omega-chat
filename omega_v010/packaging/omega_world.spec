@@ -43,6 +43,12 @@ for _cover in ("omega_cover_600x800.png", "omega_cover_itch_630x500.png"):
 for _asset in ("cover_ink_600x800.png", "cover_ink_wide.png"):
     if (GUI / "assets" / _asset).is_file():
         datas.append((str(GUI / "assets" / _asset), "assets"))
+# 考场题库（2026-12-08）：卷子 paper-v1-24 的 24 道题；打进安装包的
+# data/ 里，find_exam_bank() 在 exe 目录和 _internal 下都找得到。
+# 游戏里找不到题库文件时，考场页只显示一句提示，不崩。
+BANK = HERE.parent / "data" / "exam_bank.jsonl"
+if BANK.is_file():
+    datas.append((str(BANK), "data"))
 # 课程（omega-learning-track，2026-12-01）：三课教学线打进安装包；
 # 仓库布局里它在仓库根目录，不在 omega_v010 里，所以只在
 # 文件夹存在时才带——CI 检出里没有它时不报错。游戏里找不到课程
