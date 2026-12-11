@@ -42,7 +42,8 @@ class Game:
         self.provider = provider
         self.data_dir = Path(data_dir) if data_dir is not None else HERE
         if provider is not None:
-            self.model, self.tok, self.step, self.arch = None, None, 0, "ollama"
+            self.model, self.tok, self.step, self.arch = (
+                None, None, 0, getattr(provider, "kind", "ollama"))
         else:
             self.model, self.tok, self.step, self.arch = wl.load_world_model(self.ckpt)
         # 世界记得你：先读 world_save.json，有就回到上次的世界（不是 S0）；

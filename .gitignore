@@ -9,6 +9,8 @@ __pycache__/
 # local secrets
 .env
 *.env
+openai_key.txt
+openai_config.json
 
 # run artifacts (kernel state, logs, dialog archives)
 run/

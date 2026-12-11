@@ -56,6 +56,7 @@ from player_progress import PlayerProgress
 import gacha as gz  # 抽卡：60 张卡池 + 开包经济（v0.1.4，见 gacha.py）
 import video_maker as vm  # 视频：输入提示词生成 MP4（v0.1.6，见 video_maker.py）
 import ollama_provider as op  # 本地服务提供方：Ollama（只用标准库 urllib）
+import openai_compat_provider as ocp  # 云端模型提供方：OpenAI 兼容接口
 import benchmark as bm  # 模型成绩单：自动跑完记一条（benchmark_results.json）
 import exam as ex  # 考场 v1：同一张卷子，人机都考（exam_bank.jsonl）
 
@@ -211,9 +212,9 @@ def discover_models(roots=None):
 
 def last_selection(data_dir=None):
     """上次选的提供方+模型（last_model.json，和 player_progress.json
-    同目录）：("npz", 路径) 或 ("ollama", 模型名)。
+    同目录）：("npz", 路径) 或 ("ollama", 模型名) 或 ("openai", 模型名)。
     文件丢了、坏了、指的模型不在了，都当没有。旧格式 {"last_ckpt": 路径}
-    当 ("npz", 路径) 读。"""
+    当 ("npz", 路径) 读。只记提供方 + 模型名，Key 从来不进这个文件。"""
     base = Path(data_dir) if data_dir is not None else HERE
     try:
         data = json.loads((base / "last_model.json").read_text(encoding="utf-8"))
@@ -231,6 +232,8 @@ def last_selection(data_dir=None):
         return ("npz", str(Path(val)))
     if kind == "ollama" and val:
         return ("ollama", val)
+    if kind == "openai" and val:
+        return ("openai", val)
     return None
 
 
@@ -242,6 +245,65 @@ def remember_selection(sel, data_dir=None):
             json.dumps({"provider": sel[0], "model": sel[1]},
                        ensure_ascii=False),
             encoding="utf-8")
+    except Exception:
+        pass
+
+
+# ---- 云端模型（OpenAI 兼容）的本地文件：配置和 Key 分两个文件放 ----
+# 分工说死：openai_config.json 只放地址 + 模型名（不敏感，丢了能重填）；
+# openai_key.txt 只放 Key 一个值（敏感）。Key 绝不进仓库（见 .gitignore）、
+# 不进 last_model.json、不进 benchmark_results.json、不进日志、不进测试
+# （测试只用 "test-key" 这种假值）。两个文件都放在存档目录
+# （和 last_model.json、player_progress.json 同目录）。
+OPENAI_KEY_FILE = "openai_key.txt"
+OPENAI_CONFIG_FILE = "openai_config.json"
+
+
+def load_openai_config(data_dir=None):
+    """读云端模型的非敏感配置：{"base_url", "model"}。
+    读不到、坏了就返回 {}，界面留空，不崩。"""
+    base = Path(data_dir) if data_dir is not None else HERE
+    try:
+        data = json.loads((base / OPENAI_CONFIG_FILE).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {"base_url": str(data.get("base_url") or "").strip(),
+            "model": str(data.get("model") or "").strip()}
+
+
+def save_openai_config(base_url, model, data_dir=None):
+    """只存地址 + 模型名。Key 绝不进这个文件（见 save_openai_key）。"""
+    base = Path(data_dir) if data_dir is not None else HERE
+    try:
+        (base / OPENAI_CONFIG_FILE).write_text(
+            json.dumps({"base_url": base_url, "model": model},
+                       ensure_ascii=False),
+            encoding="utf-8")
+    except Exception:
+        pass
+
+
+def load_openai_key(data_dir=None):
+    """读本机 Key：openai_key.txt。没有、读不出就返回 ""。"""
+    base = Path(data_dir) if data_dir is not None else HERE
+    try:
+        return (base / OPENAI_KEY_FILE).read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
+def save_openai_key(api_key, data_dir=None):
+    """只存 Key 这一个值。写盘失败不崩界面；尽力把权限收到仅自己可读。"""
+    base = Path(data_dir) if data_dir is not None else HERE
+    try:
+        p = base / OPENAI_KEY_FILE
+        p.write_text(api_key.strip() + "\n", encoding="utf-8")
+        try:
+            os.chmod(p, 0o600)
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -489,6 +551,30 @@ class MainWindow(QMainWindow):
         self.ollama_cards_box.setSpacing(6)
         layout.addLayout(self.ollama_cards_box)
         self.ollama_cards = {}  # 模型名 -> 卡片按钮
+        # 云端模型 · OpenAI 兼容
+        layout.addWidget(self._section_label("云端模型 · OpenAI 兼容"))
+        self.openai_base_edit = QLineEdit()
+        self.openai_base_edit.setPlaceholderText(
+            "地址，如 https://api.openai.com/v1")
+        layout.addWidget(self.openai_base_edit)
+        self.openai_key_edit = QLineEdit()
+        self.openai_key_edit.setPlaceholderText("Key（只存本机，不上传）")
+        self.openai_key_edit.setEchoMode(QLineEdit.Password)
+        layout.addWidget(self.openai_key_edit)
+        self.openai_model_edit = QLineEdit()
+        self.openai_model_edit.setPlaceholderText("模型名，如 gpt-4o-mini")
+        layout.addWidget(self.openai_model_edit)
+        self.openai_connect_btn = QPushButton("连接")
+        self.openai_connect_btn.clicked.connect(self._on_openai_connect)
+        layout.addWidget(self.openai_connect_btn)
+        self.openai_status_label = QLabel("")
+        self.openai_status_label.setStyleSheet(f"color: {INK_SOFT};")
+        self.openai_status_label.setWordWrap(True)
+        layout.addWidget(self.openai_status_label)
+        self.openai_cards_box = QVBoxLayout()
+        self.openai_cards_box.setSpacing(6)
+        layout.addLayout(self.openai_cards_box)
+        self.openai_cards = {}  # 模型名 -> 卡片按钮
         layout.addStretch(1)
         return page
 
@@ -574,18 +660,106 @@ class MainWindow(QMainWindow):
             self._refresh_ollama_list(None)
             self._set_status(f"Ollama 探测失败：{val}")
 
+    def _refresh_openai_section(self):
+        """第一页云端区：按保存的配置预填地址/模型名；上次用的是云端模型
+        就把那张卡画出来（不用联网，点卡才连）。Key 不回填，只提示已存。"""
+        cfg = load_openai_config(self._save_dir())
+        if cfg.get("base_url"):
+            self.openai_base_edit.setText(cfg["base_url"])
+        if cfg.get("model"):
+            self.openai_model_edit.setText(cfg["model"])
+        if load_openai_key(self._save_dir()):
+            self.openai_status_label.setText("Key 已保存在本机（不用重填）。")
+        last = last_selection(self._save_dir())
+        if last and last[0] == "openai" and last[1]:
+            self._refresh_openai_cards(last[1])
+
+    def _refresh_openai_cards(self, model):
+        """画第一页的云端模型卡（只有用户填的那一个，和 Ollama 卡一样点选）。
+        model 为空就不画卡。"""
+        while self.openai_cards_box.count():
+            w = self.openai_cards_box.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        self.openai_cards = {}
+        if not model:
+            return
+        cfg = load_openai_config(self._save_dir())
+        base = cfg.get("base_url") or ocp.DEFAULT_BASE_URL
+        host = base.replace("https://", "").replace("http://", "").rstrip("/")
+        text = f"{model}\n云端 · {host}"
+        last = last_selection(self._save_dir())
+        if last == ("openai", model):
+            text += "（上次用过）"
+        b = QPushButton(text)
+        b.setObjectName("modelCard")
+        b.clicked.connect(
+            lambda _c=False, n=model: self._select_model(("openai", n)))
+        self.openai_cards_box.addWidget(b)
+        self.openai_cards[model] = b
+        if last == ("openai", model):
+            self._mark_model_card(last)
+
+    def _on_openai_connect(self):
+        """“连接”按钮：拿三行填的值探一下云端服务。探测在后台跑，界面不卡；
+        成功才存配置和 Key（只在用户新输了 Key 时才重写 Key 文件），
+        失败只在界面写一句人话，不弹窗。"""
+        base_url = self.openai_base_edit.text().strip() or ocp.DEFAULT_BASE_URL
+        typed_key = self.openai_key_edit.text().strip()
+        model = self.openai_model_edit.text().strip()
+        if not model:
+            self.openai_status_label.setText("先填模型名。")
+            return
+        api_key = typed_key or load_openai_key(self._save_dir())
+        if not api_key:
+            self.openai_status_label.setText("先填 Key。")
+            return
+        self.openai_connect_btn.setEnabled(False)
+        self.openai_status_label.setText("正在连云端服务…")
+        self._run_bg(
+            lambda: ocp.probe_reason(base_url, api_key),
+            lambda k, v: self._on_openai_connected(k, v, base_url, typed_key,
+                                                   model))
+
+    def _on_openai_connected(self, kind, val, base_url, typed_key, model):
+        self.openai_connect_btn.setEnabled(True)
+        if kind != "ok":
+            self.openai_status_label.setText(f"连接失败：{val}")
+            return
+        models, reason = val
+        if models is None:
+            msg = {
+                "unauthorized": "Key 不对（云端返回 401/403），检查一下 Key。",
+                "unreachable": "连不上这个地址，检查一下地址、网络。",
+                "timeout": "连云端服务超时，网络可能太慢，再试一次。",
+            }.get(reason, f"连不上云端服务（{reason or '未知原因'}）。")
+            self.openai_status_label.setText(msg)
+            return
+        save_openai_config(base_url, model, self._save_dir())
+        if typed_key:
+            save_openai_key(typed_key, self._save_dir())
+        self.openai_key_edit.clear()
+        self.openai_status_label.setText(
+            f"已连上云端服务（能查到 {len(models)} 个模型）。"
+            "点下面卡片选这个模型。")
+        self._refresh_openai_cards(model)
+
     def _mark_model_card(self, sel):
-        """高亮一张模型卡（自带或 Ollama），别的卡恢复原样。"""
+        """高亮一张模型卡（自带、Ollama 或云端），别的卡恢复原样。"""
         kind, val = sel
-        for b in list(self.model_cards.values()) + list(self.ollama_cards.values()):
+        for b in (list(self.model_cards.values())
+                  + list(self.ollama_cards.values())
+                  + list(self.openai_cards.values())):
             b.setProperty("current", False)
             b.style().unpolish(b)
             b.style().polish(b)
         target = None
         if kind == "npz":
             target = self.model_cards.get(str(Path(val).resolve()))
-        else:
+        elif kind == "ollama":
             target = self.ollama_cards.get(val)
+        else:
+            target = self.openai_cards.get(val)
         if target is not None:
             target.setProperty("current", True)
             target.style().unpolish(target)
@@ -1483,10 +1657,12 @@ class MainWindow(QMainWindow):
 
     # ---- 启动 / 状态刷新 ----
     def _startup(self, ckpt):
-        """启动后只做第一页：发现自带模型、探测 Ollama、预选。
-        --ckpt 给了且存在就预选它；否则预选上次用的。都不自动加载，
-        点卡才进；--auto（测试用）才自动进预选的那个。"""
+        """启动后只做第一页：发现自带模型、探测 Ollama、按保存的配置
+        预填云端区、预选。--ckpt 给了且存在就预选它；否则预选上次用的。
+        都不自动加载，点卡才进；--auto（测试用）才自动进预选的那个。
+        启动不主动连云端服务（不经用户同意不动 Key）。"""
         self._refresh_model_list()
+        self._refresh_openai_section()
         self._run_bg(op.probe, self._on_ollama_probed)
         preselect = None
         if ckpt is not None and Path(ckpt).is_file():
@@ -1499,6 +1675,8 @@ class MainWindow(QMainWindow):
                     preselect = last
                 elif kind == "ollama":
                     preselect = last  # Ollama 卡还没探回来，高亮等探到后再补
+                elif kind == "openai":
+                    preselect = last  # 云端卡按保存的配置画，高亮等卡画出来再补
         if preselect is not None:
             self._selected_model = preselect
             if preselect[0] == "npz":
@@ -1508,14 +1686,27 @@ class MainWindow(QMainWindow):
         self._set_status("选一个模型，开始玩吧。")
 
     def _load_selection(self, sel):
-        """加载选中的提供方+模型：自带 .npz 走 Game 老路；Ollama 走 HTTP。
+        """加载选中的提供方+模型：自带 .npz 走 Game 老路；Ollama 走 HTTP；
+        云端走 OpenAI 兼容接口（地址和 Key 从本机存档目录读，见
+        load_openai_config/load_openai_key）。
         正在自动玩就先停掉。加载失败留在第一页 plain 报错，不退出。"""
         if self.auto_running:
             self._kernel_finish()
         kind, val = sel
         self._set_status(f"正在加载模型 {val}…")
         try:
-            if kind == "ollama":
+            if kind == "openai":
+                cfg = load_openai_config(self._save_dir())
+                api_key = load_openai_key(self._save_dir())
+                if not api_key:
+                    raise RuntimeError(
+                        "云端模型的 Key 不在本机：回第一页重新填 Key 再连接。")
+                provider = ocp.OpenAICompatProvider(
+                    val, base_url=cfg.get("base_url") or ocp.DEFAULT_BASE_URL,
+                    api_key=api_key)
+                self.game = Game(None, data_dir=self.data_dir, provider=provider)
+                display = provider.display_name
+            elif kind == "ollama":
                 provider = op.OllamaProvider(val)
                 self.game = Game(None, data_dir=self.data_dir, provider=provider)
                 display = provider.display_name
