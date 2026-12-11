@@ -28,6 +28,12 @@ from ollama_provider import SYSTEM_PROMPT
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 PROBE_TIMEOUT = 5.0  # 云端探测要过网，比本地探测多等一会
 CHAT_TIMEOUT = 120  # 一轮问答最长等这么久（云端大模型慢慢想也够了）
+# max_tokens 的下限：考场给的 max_new 只有几十（够自带小模型答一句），
+# 但云端有先想后说的推理型模型（如 Kimi K 系列），思考本身就要几百上千
+# token；额度太小它光想就用完了，content 回空（2026-12-11 真机证据：
+# moonshotai/kimi-k3.1-pro 回了空话）。答案本身很短，下限抬到 2048
+# 让它想完再说，计分只读 content，不受思考过程影响。
+MIN_MAX_TOKENS = 2048
 
 
 def _headers(api_key):
@@ -121,7 +127,7 @@ class OpenAICompatProvider:
                 {"role": "user", "content": prompt},
             ],
             "temperature": 0.0,
-            "max_tokens": max(16, int(max_new)),
+            "max_tokens": max(MIN_MAX_TOKENS, int(max_new)),
         }, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             self.base_url + "/chat/completions", data=body, method="POST",
@@ -152,5 +158,13 @@ class OpenAICompatProvider:
             msg = first.get("message") if isinstance(first, dict) else None
         text = msg.get("content") if isinstance(msg, dict) else ""
         if not isinstance(text, str) or not text.strip():
+            # 推理型模型思考放在 reasoning_content 里；只有思考、
+            # 没有正文，说明额度被思考用完了，不是真回空话。
+            reasoning = msg.get("reasoning_content") \
+                if isinstance(msg, dict) else ""
+            if isinstance(reasoning, str) and reasoning.strip():
+                raise RuntimeError(
+                    "云端模型只想了没说话（思考把额度用完了），"
+                    "再试一次或换个模型")
             raise RuntimeError("云端模型回了空话，什么都没说")
         return text.strip()

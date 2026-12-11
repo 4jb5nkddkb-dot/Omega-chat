@@ -7,7 +7,8 @@ GET /models（两个模型），POST /chat/completions（写死的回复，末�
 一个《移动》工具调用）。MODE 可以切 "unauthorized"（401）、
 "empty"（回空话）、"slow"（慢回）、"emptylist"（模型列表为空）、
 "nomodels"（没有 /models 接口，404）、"badmodel"（模型名不存在，
-chat 回 404）几档，验失败的人话和手填兜底。
+chat 回 404）、"reasoning"（只有 reasoning_content、正文空）、
+"reasoning_ok"（思考 + 正文都有）几档，验失败的人话和手填兜底。
 
 运行：QT_QPA_PLATFORM=offscreen ~/workspace/qt-venv/bin/python \
          tests/openai_fake_server_test.py
@@ -39,6 +40,7 @@ CANNED_REPLY = "你在花果山。《移动》水帘洞】"
 
 class FakeOpenAI(BaseHTTPRequestHandler):
     # ok | unauthorized | empty | slow | emptylist | nomodels | badmodel
+    # | reasoning | reasoning_ok
     mode = "ok"
 
     def log_message(self, *a):  # 测试输出里不刷访问日志
@@ -104,10 +106,16 @@ class FakeOpenAI(BaseHTTPRequestHandler):
             content = "   "
         else:
             content = CANNED_REPLY
+        message = {"role": "assistant", "content": content}
+        if FakeOpenAI.mode in ("reasoning", "reasoning_ok"):
+            # 推理型模型：思考在 reasoning_content 里。
+            message["reasoning_content"] = "先想一想，状态里说在取经路……"
+            if FakeOpenAI.mode == "reasoning":
+                # 思考把额度用完了，正文是空的。
+                message["content"] = ""
         self._json({"id": "chatcmpl-test", "object": "chat.completion",
                     "choices": [{"index": 0,
-                                 "message": {"role": "assistant",
-                                             "content": content},
+                                 "message": message,
                                  "finish_reason": "stop"}]})
 
 
@@ -159,7 +167,8 @@ def main():
         chat = [b for m, p, b in REQUESTS if m == "POST"][0]
         assert chat["model"] == "gpt-4o-mini"
         assert chat["temperature"] == 0.0
-        assert chat["max_tokens"] == 32
+        assert chat["max_tokens"] >= 2048, \
+            "推理型模型要思考额度，max_tokens 下限不能太小"
         assert "《移动》花果山】" in chat["messages"][0]["content"], \
             "system 里要带工具格式教学"
         assert chat["messages"][0]["role"] == "system"
@@ -180,6 +189,17 @@ def main():
             raise AssertionError("空回复该抛错")
         except RuntimeError as e:
             assert "空话" in str(e), e
+        FakeOpenAI.mode = "ok"
+        # 推理型模型只有思考、正文空：要说只想了没说话，不说回空话。
+        FakeOpenAI.mode = "reasoning"
+        try:
+            prov.generate("hi", 16)
+            raise AssertionError("只有思考该抛错")
+        except RuntimeError as e:
+            assert "只想了没说话" in str(e), e
+        # 思考 + 正文都有：只取正文，思考不进答案。
+        FakeOpenAI.mode = "reasoning_ok"
+        assert prov.generate("hi", 16) == CANNED_REPLY
         FakeOpenAI.mode = "ok"
         # 模型名不存在（chat 回 404）：要指明是模型名的问题，
         # 指向回第一页核对/自动识别，不许说服务断了。
