@@ -8,7 +8,9 @@ GET /models（两个模型），POST /chat/completions（写死的回复，末�
 "empty"（回空话）、"slow"（慢回）、"emptylist"（模型列表为空）、
 "nomodels"（没有 /models 接口，404）、"badmodel"（模型名不存在，
 chat 回 404）、"reasoning"（只有 reasoning_content、正文空）、
-"reasoning_ok"（思考 + 正文都有）几档，验失败的人话和手填兜底。
+"reasoning_ok"（思考 + 正文都有）、"ratelimit"（前两次 POST 回
+429，之后正常）、"ratelimit_always"（一直 429）几档，
+验失败的人话和手填兜底。
 
 运行：QT_QPA_PLATFORM=offscreen ~/workspace/qt-venv/bin/python \
          tests/openai_fake_server_test.py
@@ -40,8 +42,9 @@ CANNED_REPLY = "你在花果山。《移动》水帘洞】"
 
 class FakeOpenAI(BaseHTTPRequestHandler):
     # ok | unauthorized | empty | slow | emptylist | nomodels | badmodel
-    # | reasoning | reasoning_ok
+    # | reasoning | reasoning_ok | ratelimit | ratelimit_always
     mode = "ok"
+    rate_limit_hits = 0  # ratelimit 档已回过几次 429
 
     def log_message(self, *a):  # 测试输出里不刷访问日志
         pass
@@ -96,6 +99,16 @@ class FakeOpenAI(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n).decode("utf-8"))
         REQUESTS.append(("POST", "/chat/completions", body))
+        if FakeOpenAI.mode == "ratelimit_always" or (
+                FakeOpenAI.mode == "ratelimit"
+                and FakeOpenAI.rate_limit_hits < 2):
+            # 限流：回 429（ratelimit 档只回前两次，之后放行）。
+            FakeOpenAI.rate_limit_hits += 1
+            self._json({"error": {"message": "rate limited",
+                                  "type": "rate_limit_error",
+                                  "code": "rate_limit_exceeded"}},
+                       code=429)
+            return
         if FakeOpenAI.mode == "badmodel":
             # 模型名在这个地址上不存在：chat 回 404。
             self._json({"error": {"message": "model not found",
@@ -201,6 +214,24 @@ def main():
         FakeOpenAI.mode = "reasoning_ok"
         assert prov.generate("hi", 16) == CANNED_REPLY
         FakeOpenAI.mode = "ok"
+        # 限流：前两次 429、等一会重试后成功（等待改成极小值，不真等）。
+        real_delays = ocp.RETRY_DELAYS
+        ocp.RETRY_DELAYS = (0.01, 0.01, 0.01, 0.01)
+        try:
+            FakeOpenAI.mode = "ratelimit"
+            FakeOpenAI.rate_limit_hits = 0
+            assert prov.generate("hi", 16) == CANNED_REPLY
+            assert FakeOpenAI.rate_limit_hits == 2
+            # 一直限流：重试用完要说限流了。
+            FakeOpenAI.mode = "ratelimit_always"
+            try:
+                prov.generate("hi", 16)
+                raise AssertionError("一直限流该抛错")
+            except RuntimeError as e:
+                assert "限流" in str(e) and "429" in str(e), e
+        finally:
+            ocp.RETRY_DELAYS = real_delays
+            FakeOpenAI.mode = "ok"
         # 模型名不存在（chat 回 404）：要指明是模型名的问题，
         # 指向回第一页核对/自动识别，不许说服务断了。
         FakeOpenAI.mode = "badmodel"

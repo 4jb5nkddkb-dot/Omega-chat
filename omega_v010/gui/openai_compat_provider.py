@@ -20,6 +20,7 @@ probe() 只返回模型名列表或 None（连不上/鉴权失败都返回 None�
 不抛）；界面想给一句准一点的人话，用 probe_reason() 拿原因。
 """
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -34,6 +35,11 @@ CHAT_TIMEOUT = 120  # 一轮问答最长等这么久（云端大模型慢慢想�
 # moonshotai/kimi-k3.1-pro 回了空话）。答案本身很短，下限抬到 2048
 # 让它想完再说，计分只读 content，不受思考过程影响。
 MIN_MAX_TOKENS = 2048
+# 限流重试的等待秒数：免费云端接口限流很紧（2026-12-11 真机证据：
+# NVIDIA 免费接口考到第 5 题回 429），考场连着发几十个请求必撞。
+# 撞上 429/503 就等一会再发，最多重试这么多次；等的时候界面在后台
+# 线程里，不卡。测试里会把这个元组改成极小值，不真等。
+RETRY_DELAYS = (5, 10, 20, 40)
 
 
 def _headers(api_key):
@@ -132,25 +138,47 @@ class OpenAICompatProvider:
         req = urllib.request.Request(
             self.base_url + "/chat/completions", data=body, method="POST",
             headers=_headers(self.api_key))
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            if e.code in (401, 403):
+        data = None
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            try:
+                with urllib.request.urlopen(req,
+                                            timeout=self.timeout) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    raise RuntimeError(
+                        "Key 不对（云端返回 401），检查一下 Key 是不是填错了")
+                if e.code == 404:
+                    raise RuntimeError(
+                        f"这个地址上没有「{self.model}」这个模型名"
+                        "（云端返回 404），回第一页核对模型名，"
+                        "或清空模型名点“连接”自动识别。")
+                if e.code in (429, 503) and attempt < len(RETRY_DELAYS):
+                    # 限流/服务忙：等一会再发同一请求。服务给了
+                    # Retry-After 就听它的（封顶 60 秒），没给就按
+                    # RETRY_DELAYS 递增等。
+                    wait = RETRY_DELAYS[attempt]
+                    retry_after = e.headers.get("Retry-After") \
+                        if e.headers else None
+                    try:
+                        wait = min(60.0, max(wait, float(retry_after)))
+                    except (TypeError, ValueError):
+                        pass
+                    time.sleep(wait)
+                    continue
+                if e.code == 429:
+                    raise RuntimeError(
+                        "云端限流了（429），等一会再试，"
+                        "或换个模型")
+                raise RuntimeError(f"云端返回 {e.code}：{e.reason}")
+            except urllib.error.URLError as e:
+                if _is_timeout(e):
+                    raise RuntimeError("云端模型一轮想得太久，超时了")
                 raise RuntimeError(
-                    "Key 不对（云端返回 401），检查一下 Key 是不是填错了")
-            if e.code == 404:
-                raise RuntimeError(
-                    f"这个地址上没有「{self.model}」这个模型名"
-                    "（云端返回 404），回第一页核对模型名，"
-                    "或清空模型名点“连接”自动识别。")
-            raise RuntimeError(f"云端返回 {e.code}：{e.reason}")
-        except urllib.error.URLError as e:
-            if _is_timeout(e):
+                    f"连不上云端模型（{e.reason}），地址对不对、网通不通")
+            except TimeoutError:
                 raise RuntimeError("云端模型一轮想得太久，超时了")
-            raise RuntimeError(f"连不上云端模型（{e.reason}），地址对不对、网通不通")
-        except TimeoutError:
-            raise RuntimeError("云端模型一轮想得太久，超时了")
         choices = data.get("choices") if isinstance(data, dict) else None
         msg = None
         if isinstance(choices, list) and choices:
