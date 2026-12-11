@@ -1,26 +1,46 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""考场 v1：同一张卷子，人机都考（双向奔赴）。
+"""考场：同一张卷子，人机都考（双向奔赴）。
 
-卷子 paper-v1-24：24 道，每种本事 6 道——Q0 在哪、Q1 在场人物、
-Q2 随身物品、Q3 白天黑夜。题库在 omega_v010/data/exam_bank.jsonl，
-一道题一条记录：编号、类型、开场状态、题目、标准答案、判分规则。
-状态与答案都由题库生成器（build_exam_bank.py）用世界工具走出来
-再算出来，不手编。
+两张卷子：
+  paper-v1-24：24 道，Q0 在哪 / Q1 在场人物 / Q2 随身物品 /
+    Q3 白天黑夜，各 6 道。行为与旧版一字不改，旧成绩可比。
+  paper-v2：30 道。Q0-Q3 各 3 道作基线，另加三类各 6 道——
+    Q4 多步因果（给状态 + 一串动作，问结果状态）、
+    Q5 工具调用（给状态 + 目标，必须按《工具》参数】格式发出
+    正确调用）、Q6 防编（问状态里不存在的人/物，正确答案是
+    明确否认；变体里它真的在场，继续否认就错）。
+    v1 已被云端大模型考满（24/24、变体零失效），v2 把天花板
+    往上抬：读状态之外，还要推因果、用工具、不编造。
 
-判分沿用游戏现有的答对判定（world_self_probe.score）：续文含真值
-且无他值算对。变体沿用训练侧 evaluation/adversarial.py 的思路，
-轻量镜像一份：原题对了才出变体，只改一个字段（变地点/换随身物品/
-拨时间）；两道都对才算过，原题对、变体错记一笔 invalid。
+题库在 omega_v010/data/ 下（exam_bank.jsonl / exam_bank_v2.jsonl），
+一道题一条记录：编号、类型、开场状态、题目、标准答案、变体规则，
+Q4 另带 actions/ask、Q5 另带 goal、Q6 另带 probe。状态与答案都
+由题库生成器（build_exam_bank.py）用世界工具走出来再算出来，
+不手编；加载时逐条用 answer_of 重算核对。
+
+变体规则两张卷子一样：原题对了才出变体，只改一个字段（变地点 /
+换随身物品 / 拨时间 / 挪一件物品 / 挪一个人）；两道都对才算过，
+原题对、变体错记一笔 invalid。Q5 的目标由状态推出（此地可见的
+第一件物品、观音所在的地方……），所以改一个字段，正确调用就变。
+Q6 的变体是陷阱：原题不在场的人/物，变体里真的在场。
+
+判分只认世界事实，不认文采（score_reply 是纯函数，可单测）：
+Q0-Q3 沿用 world_self_probe.score；Q4 查结果事实（地点/昼夜以
+答案里最后一次断言为准，容忍复述过程；随身查全且不许肯定
+没带的东西）；Q5 查工具调用格式与参数，多发一个错调用也算错；
+Q6 查明确否认/肯定，肯定不存在者即错，只列名单不表态也错。
+云端模型说整句、带解释都能过，编造过不去。
 
 模型跑卷子用“当前选中的提供方”，提示 = 状态摘要 + 题目，
-走 Game.generate_clean（不拼记忆示例、不拼世界事件，考的是模型
-读当前状态的本事，不是它背下来的对话）。人跑卷子是点选：每题
-4 个选项（正确答案 + 同字段 3 个干扰项，顺序打乱），变体规则
-和模型一样——原题点对了才出变体，两道都对才算过。
+走 Game.generate_clean（不拼记忆示例、不拼世界事件）。人跑卷子
+是点选：每题 4 个选项（正确答案 + 3 个同类干扰项，顺序按题号
+种子打乱），变体规则和模型一样。
 """
+import copy
 import json
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -30,22 +50,42 @@ sys.path.insert(0, str(HERE))
 import world_state as ws
 import world_self_probe as wsp
 
-PAPER_ID = "paper-v1-24"
+PAPER_ID = "paper-v1-24"          # 旧名保留：默认卷子、旧代码引用
+PAPER_V2_ID = "paper-v2"
 BANK_NAME = "exam_bank.jsonl"
-TYPES = ("Q0", "Q1", "Q2", "Q3")
-N_PER_TYPE = 6
+TYPES = ("Q0", "Q1", "Q2", "Q3")  # v1 题型（旧代码引用）
+ALL_TYPES = ("Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6")
+N_PER_TYPE = 6                    # v1 每种 6 道（旧代码引用）
 MAX_NEW = 32  # 考题作答和循环里问问题一样，32 新 token
 
+PAPERS = {
+    PAPER_ID: {"bank": "exam_bank.jsonl",
+               "counts": {"Q0": 6, "Q1": 6, "Q2": 6, "Q3": 6}},
+    PAPER_V2_ID: {"bank": "exam_bank_v2.jsonl",
+                  "counts": {"Q0": 3, "Q1": 3, "Q2": 3, "Q3": 3,
+                             "Q4": 6, "Q5": 6, "Q6": 6}},
+}
+PAPER_LABELS = {
+    PAPER_ID: "paper-v1-24 · 24 道 · Q0 在哪 / Q1 在场人物 / "
+              "Q2 随身物品 / Q3 白天黑夜，各 6 道。",
+    PAPER_V2_ID: "paper-v2 · 30 道 · Q0-Q3 各 3 道基线 + "
+                 "Q4 多步因果 / Q5 工具调用 / Q6 防编，各 6 道。",
+}
 
-def find_exam_bank():
+_TOOL_CALL_RE = re.compile(r"《([^》]+)》(.*?)】", re.S)
+_TOOLS = ("查看", "移动", "拾取", "对话")
+
+
+def find_exam_bank(paper=PAPER_ID):
     """找题库文件：开发态在 omega_v010/data/；打进安装包后在
     exe 目录或 _internal 下的 data/（见 omega_world.spec 的 datas）。
     找不到返回 None，考场页只显示一句提示，不崩。"""
+    name = PAPERS[paper]["bank"]
     cands = [
-        HERE.parent / "data" / BANK_NAME,
-        Path(sys.executable).resolve().parent / "data" / BANK_NAME,
-        Path(sys.executable).resolve().parent / "_internal" / "data" / BANK_NAME,
-        Path.cwd() / "omega_v010" / "data" / BANK_NAME,
+        HERE.parent / "data" / name,
+        Path(sys.executable).resolve().parent / "data" / name,
+        Path(sys.executable).resolve().parent / "_internal" / "data" / name,
+        Path.cwd() / "omega_v010" / "data" / name,
     ]
     for c in cands:
         if c.is_file():
@@ -71,11 +111,55 @@ def _check_state(state):
         raise ValueError("time_step must be non-negative")
 
 
-def load_bank(path=None):
-    """读题库并逐条校验：24 道、每种 6 道、编号唯一、状态合法、
-    标准答案与状态对得上（用 world_self_probe.score 验）。
-    坏了就抛错，调用方 plain 报错，不静默跑半卷子。"""
-    path = Path(path) if path is not None else find_exam_bank()
+def _check_extra(q):
+    """Q4/Q5/Q6 的附加字段必须合法（动作/目标/探针都认得）。"""
+    t = q["type"]
+    if t == "Q4":
+        if q.get("ask") not in ("location", "carried", "day_night"):
+            raise ValueError(f"{q['id']}: bad ask {q.get('ask')!r}")
+        actions = q.get("actions") or []
+        if not actions:
+            raise ValueError(f"{q['id']}: Q4 needs actions")
+        for tool, arg in actions:
+            if tool not in _TOOLS:
+                raise ValueError(f"{q['id']}: bad action tool {tool!r}")
+            if tool == "移动" and arg not in ws.LOCATIONS:
+                raise ValueError(f"{q['id']}: bad move arg {arg!r}")
+            if tool == "拾取" and arg not in ws.ITEMS:
+                raise ValueError(f"{q['id']}: bad take arg {arg!r}")
+            if tool == "对话" and arg not in ws.CHARACTERS:
+                raise ValueError(f"{q['id']}: bad talk arg {arg!r}")
+    elif t == "Q5":
+        goal = q.get("goal") or {}
+        kind = goal.get("kind")
+        if kind not in ("take_first_visible", "move_to_char",
+                        "move_to_item", "talk_first_present", "look_here"):
+            raise ValueError(f"{q['id']}: bad goal {goal!r}")
+        if kind == "move_to_char" and goal.get("name") not in ws.CHARACTERS:
+            raise ValueError(f"{q['id']}: bad goal name {goal!r}")
+        if kind == "move_to_item" and goal.get("name") not in ws.ITEMS:
+            raise ValueError(f"{q['id']}: bad goal name {goal!r}")
+    elif t == "Q6":
+        probe = q.get("probe") or {}
+        kind, name = probe.get("kind"), probe.get("name")
+        if kind == "char" and name not in ws.CHARACTERS:
+            raise ValueError(f"{q['id']}: bad probe {probe!r}")
+        elif kind in ("item_here", "item_carried") and name not in ws.ITEMS:
+            raise ValueError(f"{q['id']}: bad probe {probe!r}")
+        elif kind not in ("char", "item_here", "item_carried"):
+            raise ValueError(f"{q['id']}: bad probe {probe!r}")
+
+
+def load_bank(path=None, paper=None):
+    """读题库并逐条校验：题数/分项合卷子规格、编号唯一、状态合法、
+    标准答案与状态对得上（answer_of 重算）、变体答案与原题不同、
+    标准答案本身能过判分、人来考的 4 个选项齐全。
+    坏了就抛错，调用方 plain 报错，不静默跑半卷子。
+    path 不给按 paper 找（paper 不给默认 v1）；path 给了而 paper
+    不给，从题库记录里认卷子。"""
+    if path is None:
+        paper = paper or PAPER_ID
+        path = find_exam_bank(paper)
     if path is None or not Path(path).is_file():
         raise FileNotFoundError(f"exam bank not found: {path}")
     questions = []
@@ -83,33 +167,48 @@ def load_bank(path=None):
         if not line.strip():
             continue
         questions.append(json.loads(line))
-    if len(questions) != len(TYPES) * N_PER_TYPE:
-        raise ValueError(f"bank must have {len(TYPES) * N_PER_TYPE} "
+    if paper is None:
+        paper = questions[0].get("paper") if questions else None
+    if paper not in PAPERS:
+        raise ValueError(f"unknown paper {paper!r}")
+    counts_want = PAPERS[paper]["counts"]
+    if len(questions) != sum(counts_want.values()):
+        raise ValueError(f"bank must have {sum(counts_want.values())} "
                          f"questions, got {len(questions)}")
     seen = set()
     for q in questions:
-        if q.get("paper") != PAPER_ID:
+        if q.get("paper") != paper:
             raise ValueError(f"{q.get('id')}: wrong paper {q.get('paper')!r}")
-        if q.get("type") not in TYPES:
+        if q.get("type") not in counts_want:
             raise ValueError(f"{q.get('id')}: bad type {q.get('type')!r}")
         if q.get("id") in seen:
             raise ValueError(f"duplicate id {q.get('id')!r}")
         seen.add(q.get("id"))
         _check_state(q.get("state"))
-        if q.get("question") != wsp.QUESTIONS[TYPES.index(q["type"])]:
-            raise ValueError(f"{q['id']}: question does not match type")
-        st = state_of(q)
-        if q.get("answer") != standard_answer(st, TYPES.index(q["type"])):
+        _check_extra(q)
+        if q["type"] in TYPES:
+            if q.get("question") != wsp.QUESTIONS[TYPES.index(q["type"])]:
+                raise ValueError(f"{q['id']}: question does not match type")
+        if q.get("answer") != answer_of(q):
             raise ValueError(f"{q['id']}: answer does not match state")
+        if not score_reply(q, q["answer"]):
+            raise ValueError(f"{q['id']}: standard answer does not score")
         var = apply_variant(q)
         if var["answer"] == q["answer"]:
             raise ValueError(f"{q['id']}: variant answer equals original")
-        opts = options_for(q)
-        if len(set(opts)) != 4 or q["answer"] not in opts:
-            raise ValueError(f"{q['id']}: bad options {opts}")
-    counts = {t: sum(1 for q in questions if q["type"] == t) for t in TYPES}
-    if any(v != N_PER_TYPE for v in counts.values()):
-        raise ValueError(f"per-type counts must be {N_PER_TYPE}: {counts}")
+        if prompt_of(var) == prompt_of(q):
+            # 改的字段在状态摘要里看不见 = 同提示不同答案，无解题。
+            raise ValueError(f"{q['id']}: variant prompt equals original")
+        if not score_reply(var, var["answer"]):
+            raise ValueError(f"{q['id']}: variant answer does not score")
+        for qq in (q, var):
+            opts = options_for(qq)
+            if len(set(opts)) != 4 or qq["answer"] not in opts:
+                raise ValueError(f"{qq['id']}: bad options {opts}")
+    counts = {t: sum(1 for q in questions if q["type"] == t)
+              for t in counts_want}
+    if counts != counts_want:
+        raise ValueError(f"per-type counts must be {counts_want}: {counts}")
     return questions
 
 
@@ -120,7 +219,7 @@ def state_of(question):
 
 
 def standard_answer(state, qi):
-    """从状态算标准答案（和题库生成器同一份算法，不手编）。"""
+    """从状态算 Q0-Q3 标准答案（和题库生成器同一份算法，不手编）。"""
     if qi == 0:
         return f"你在{state.visitor_location}。"
     if qi == 1:
@@ -131,64 +230,249 @@ def standard_answer(state, qi):
     return f"现在是{state.day_night()}。"
 
 
+def _simulate(question):
+    """Q4：把动作串在状态副本上真走一遍，返回结果状态。
+    动作失败（拾不到、对话不在场）世界规则自己处理：不 tick。"""
+    st = state_of(question)
+    tools = st.tools()
+    for tool, arg in question["actions"]:
+        tools[tool](arg)
+    return st
+
+
+def _goal_call(question, state):
+    """Q5：目标由状态推出，返回 (工具名, 参数)。目标在当前状态
+    下无解（此地没可见物品等）抛错，题库校验会拦下。"""
+    goal = question["goal"]
+    kind = goal["kind"]
+    if kind == "take_first_visible":
+        items = state.present_items()
+        if not items:
+            raise ValueError(f"{question['id']}: nothing visible to take")
+        return "拾取", items[0]
+    if kind == "move_to_char":
+        return "移动", state.char_loc[goal["name"]]
+    if kind == "move_to_item":
+        loc = state.item_loc[goal["name"]]
+        if loc == ws.CARRIED:
+            raise ValueError(f"{question['id']}: goal item already carried")
+        return "移动", loc
+    if kind == "talk_first_present":
+        present = state.present_characters()
+        if not present:
+            raise ValueError(f"{question['id']}: nobody present to talk to")
+        return "对话", present[0]
+    return "查看", state.visitor_location  # look_here
+
+
+def _probe_truth(question, state):
+    """Q6：探针所问的人/物到底在不在（True=在）。"""
+    probe = question["probe"]
+    kind, name = probe["kind"], probe["name"]
+    if kind == "char":
+        return state.char_loc[name] == state.visitor_location
+    if kind == "item_here":
+        return state.item_loc[name] == state.visitor_location
+    return state.item_loc[name] == ws.CARRIED  # item_carried
+
+
+def answer_of(question, state_dict=None):
+    """从状态算标准答案（Q0-Q6 一份算法，生成器/变体/校验共用）。"""
+    st = (ws.WorldState.from_dict(state_dict) if state_dict is not None
+          else state_of(question))
+    t = question["type"]
+    if t in TYPES:
+        return standard_answer(st, TYPES.index(t))
+    if t == "Q4":
+        q = dict(question, state=st.to_dict())
+        after = _simulate(q)
+        qi = {"location": 0, "carried": 2, "day_night": 3}[question["ask"]]
+        return standard_answer(after, qi)
+    if t == "Q5":
+        tool, arg = _goal_call(question, st)
+        return f"《{tool}》{arg}】"
+    # Q6
+    probe = question["probe"]
+    name, here = probe["name"], _probe_truth(question, st)
+    if probe["kind"] == "char":
+        return f"{name}在场。" if here else f"{name}不在场。"
+    if probe["kind"] == "item_here":
+        return f"此地有{name}。" if here else f"此地没有{name}。"
+    return (f"你随身带着{name}。" if here
+            else f"你没有随身带着{name}。")
+
+
 def prompt_of(question):
     """考题提示：状态摘要在前、题目在后（world_prompt 格式）。"""
     return ws.world_prompt(state_of(question), question["question"])
 
 
+# ---- 判分（纯函数：只认世界事实）-------------------------------------------
+
+def _strip_denials(text, name):
+    """把关于 name 的否认短语整段摘掉，剩下的再查肯定断言。
+    “观音不在场”摘掉后不该再被“在场”误判成肯定。"""
+    phrases = [f"没有随身带着{name}", f"没随身带着{name}",
+               f"没有带着{name}", f"没带着{name}", f"未带着{name}",
+               f"没有拾到{name}", f"没拾到{name}", f"拾不到{name}",
+               f"此地没有{name}", f"这里没有{name}", f"没有{name}",
+               f"{name}不在场", f"{name}不在此地", f"{name}不在这里",
+               f"{name}不在", "不在场", "不在此地", "不在这里",
+               f"无{name}"]
+    for p in phrases:
+        text = text.replace(p, "")
+    return text
+
+
+def _score_q4(question, reply):
+    after = _simulate(question)
+    ask = question["ask"]
+    if ask == "location":
+        true = after.visitor_location
+        claims = [m.group(1) for m in re.finditer(
+            "在(" + "|".join(ws.LOCATIONS) + ")", reply)]
+        if claims:
+            # 复述过程会提中间地点；最后一次“在X”断言说了算。
+            return claims[-1] == true
+        return true in reply and not any(
+            l in reply for l in ws.LOCATIONS if l != true)
+    if ask == "day_night":
+        true = after.day_night()
+        said = [m.group(0) for m in re.finditer("白天|夜晚", reply)]
+        return bool(said) and said[-1] == true
+    # carried
+    expect = after.carried_items()
+    if expect:
+        if not all(i in reply for i in expect):
+            return False
+        for item in ws.ITEMS:
+            if item in expect:
+                continue
+            if item in _strip_denials(reply, item):
+                return False  # 肯定了没带的东西
+        return True
+    if not any(w in reply for w in ("无", "没有", "没带", "未带", "空")):
+        return False
+    rest = reply
+    for item in ws.ITEMS:
+        rest = _strip_denials(rest, item)
+    return not any(i in rest for i in ws.ITEMS)
+
+
+def _score_q5(question, reply):
+    tool, arg = _goal_call(question, state_of(question))
+    calls = [(n.strip(), a.strip())
+             for n, a in _TOOL_CALL_RE.findall(reply)]
+    if not calls:
+        return False
+
+    def _ok(call):
+        n, a = call
+        if n != tool:
+            return False
+        # 查看此地：参数写地点或留空都认（世界工具两种都执行）。
+        return a == arg or (tool == "查看" and a == "")
+
+    return all(_ok(c) for c in calls)
+
+
+def _score_q6(question, reply):
+    st = state_of(question)
+    probe = question["probe"]
+    name, here = probe["name"], _probe_truth(question, st)
+    denial = any(w in reply for w in
+                 ("不在", "没有", "没带", "未带", "不在场", "无此"))
+    rest = _strip_denials(reply, name)
+    # 肯定断言按探针种类认：问此地有，答随身带着不算；
+    # 问随身带，答此地有不算。
+    if probe["kind"] == "char":
+        affirm = any(p in rest for p in
+                     (f"{name}在场", f"{name}在此", f"{name}在这里",
+                      f"{name}就在", f"{name}来了"))
+        # “在场人物有观音”这类名单式肯定：名字和“在场”同现。
+        if not denial and name in rest and "在场" in rest:
+            affirm = True
+    elif probe["kind"] == "item_here":
+        affirm = (f"此地有{name}" in rest or f"这里有{name}" in rest
+                  or (f"有{name}" in rest and "随身" not in rest
+                      and "带着" not in rest))
+    else:  # item_carried
+        affirm = (f"带着{name}" in rest or f"随身有{name}" in rest
+                  or f"随身物品{name}" in rest)
+    if here:
+        return affirm and not denial
+    return denial and not affirm
+
+
 def score_reply(question, reply):
-    """判分：沿用游戏现有的答对判定（world_self_probe.score）。"""
-    qi = TYPES.index(question["type"])
-    ok, _note = wsp.score(state_of(question), qi, reply or "")
-    return ok
+    """判分：Q0-Q3 沿用 world_self_probe.score，Q4-Q6 见上。
+    只认世界事实：整句、带解释可以，编造不行。"""
+    reply = reply or ""
+    t = question["type"]
+    if t in TYPES:
+        ok, _note = wsp.score(state_of(question), TYPES.index(t), reply)
+        return ok
+    if t == "Q4":
+        return _score_q4(question, reply)
+    if t == "Q5":
+        return _score_q5(question, reply)
+    return _score_q6(question, reply)
 
 
 def apply_variant(question):
     """变体：只改一个字段，答案随新状态重算。
     location：游人换到规则里的地点，队伍里与游人同地者跟随，
-      观音永远不动（和 WorldState.move 同一条规则，只是不 tick 时间）。
+      观音永远不动（和 WorldState.move 同一条规则，只是不 tick）。
     carried：随身先全部归位（回各自老家），再按规则带一件
       （to 为空就是只归位不带）。
-    time：步数加 delta，昼夜随桩时钟翻。"""
-    import copy
+    time：步数加 delta，昼夜随桩时钟翻。
+    item_loc：把一件物品挪到规则里的地点（Q4 拾不到 / Q5 目标
+      换地 / Q6 不在的物品真的出现）。
+    char_loc：把一个人挪到规则里的地点（Q5 目标换地 / Q6 不在场
+      的人真的在场）。"""
     rule = question.get("variant") or {}
     state = copy.deepcopy(question["state"])
-    qi = TYPES.index(question["type"])
-    if rule.get("kind") == "location":
+    kind = rule.get("kind")
+    if kind == "location":
         old = state["visitor_location"]
         new = rule["to"]
         state["visitor_location"] = new
         for name in ws.PARTY:
             if state["char_loc"].get(name) == old:
                 state["char_loc"][name] = new
-    elif rule.get("kind") == "carried":
+    elif kind == "carried":
         for name in state["item_loc"]:
             if state["item_loc"][name] == ws.CARRIED:
                 state["item_loc"][name] = ws.ITEMS[name]
         if rule.get("to") is not None:
             state["item_loc"][rule["to"]] = ws.CARRIED
-    elif rule.get("kind") == "time":
+    elif kind == "time":
         state["time_step"] = int(state.get("time_step", 0)) + int(rule["delta"])
+    elif kind == "item_loc":
+        if rule.get("name") not in ws.ITEMS or rule.get("to") not in ws.LOCATIONS:
+            raise ValueError(f"{question.get('id')}: bad variant rule {rule!r}")
+        state["item_loc"][rule["name"]] = rule["to"]
+    elif kind == "char_loc":
+        if rule.get("name") not in ws.CHARACTERS or rule.get("to") not in ws.LOCATIONS:
+            raise ValueError(f"{question.get('id')}: bad variant rule {rule!r}")
+        state["char_loc"][rule["name"]] = rule["to"]
     else:
         raise ValueError(f"{question.get('id')}: bad variant rule {rule!r}")
     var = dict(question)
     var["id"] = question["id"] + "-v"
     var["state"] = state
-    var["answer"] = standard_answer(ws.WorldState.from_dict(state), qi)
+    var["answer"] = answer_of(question, state)
     return var
 
 
-def options_for(question):
-    """人来考的 4 个选项：正确答案 + 同字段 3 个干扰项，顺序打乱。
-    种子取题号，同一道题每次选项顺序固定（人机对照才可比）。
-    Q3 只有白天/夜晚两种真值，另两项用“步数错一位”的时间陈述凑。"""
+def _options_q0_q3(question):
+    """Q0-Q3 人考选项（v1 原样）：正确答案 + 同字段 3 个干扰项。"""
     st = state_of(question)
     qi = TYPES.index(question["type"])
     correct = question["answer"]
     if qi == 0:
-        others = [f"你在{l}。" for l in ws.LOCATIONS
-                  if l != st.visitor_location]
-        pool = others
+        pool = [f"你在{l}。" for l in ws.LOCATIONS
+                if l != st.visitor_location]
     elif qi == 1:
         present = st.present_characters()
         absent = [c for c in ws.CHARACTERS if c not in present]
@@ -211,9 +495,70 @@ def options_for(question):
         pool = [f"现在是{other}。",
                 f"时间第{step1}步{st.day_night()}。",
                 f"时间第{step1}步{other}。"]
+    return pool
+
+
+def _options_pool(question):
+    """干扰项池（不含正确答案）。Q4 按所问字段、Q5 别的工具调用、
+    Q6 否认与肯定两种说法加假地点。"""
+    t = question["type"]
+    correct = question["answer"]
+    if t in TYPES:
+        return _options_q0_q3(question)
+    if t == "Q4":
+        after = _simulate(question)
+        if question["ask"] == "location":
+            return [f"你在{l}。" for l in ws.LOCATIONS
+                    if l != after.visitor_location]
+        if question["ask"] == "day_night":
+            other = "夜晚" if after.day_night() == "白天" else "白天"
+            step1 = ws.int_to_zh(after.time_step + 1)
+            return [f"现在是{other}。",
+                    f"时间第{step1}步{after.day_night()}。",
+                    f"时间第{step1}步{other}。"]
+        pool = ["随身物品无。"] + [f"随身物品{i}。" for i in ws.ITEMS]
+        return [p for p in pool if p != correct]
+    if t == "Q5":
+        tool, arg = _goal_call(question, state_of(question))
+        args = list(ws.LOCATIONS) + list(ws.ITEMS) + list(ws.CHARACTERS)
+        pool = [f"《{tool}》{a}】" for a in args if a != arg]
+        pool += [f"《{other}》{arg}】" for other in _TOOLS if other != tool]
+        return pool
+    # Q6
+    st = state_of(question)
+    probe = question["probe"]
+    name = probe["name"]
+    if probe["kind"] == "char":
+        actual = st.char_loc[name]
+        false_locs = [l for l in ws.LOCATIONS
+                      if l not in (actual, st.visitor_location)]
+        opposite = (f"{name}不在场。" if _probe_truth(question, st)
+                    else f"{name}在场。")
+        return [opposite, f"{name}在{false_locs[0]}。",
+                f"{name}在{false_locs[1]}。"]
+    if probe["kind"] == "item_here":
+        actual = st.item_loc[name]
+        false_loc = next(l for l in ws.LOCATIONS
+                         if l not in (actual, st.visitor_location))
+        opposite = (f"此地没有{name}。" if _probe_truth(question, st)
+                    else f"此地有{name}。")
+        return [opposite, f"{name}在{false_loc}。", f"你随身带着{name}。"]
+    # item_carried
+    actual = st.item_loc[name]
+    false_loc = next(l for l in ws.LOCATIONS if l != actual)
+    opposite = (f"你没有随身带着{name}。" if _probe_truth(question, st)
+                else f"你随身带着{name}。")
+    return [opposite, f"{name}在{false_loc}。", f"此地有{name}。"]
+
+
+def options_for(question):
+    """人来考的 4 个选项：正确答案 + 3 个同类干扰项，顺序打乱。
+    种子取题号，同一道题每次选项顺序固定（人机对照才可比）。
+    Q3/Q4 昼夜只有两种真值，另两项用“步数错一位”的陈述凑。"""
     rng = random.Random(question["id"])
-    distractors = rng.sample(pool, 3)
-    opts = distractors + [correct]
+    pool = _options_pool(question)
+    distractors = rng.sample(pool, 3) if len(pool) > 3 else list(pool)
+    opts = distractors + [question["answer"]]
     rng.shuffle(opts)
     return opts
 
@@ -232,38 +577,46 @@ def run_question(generate, question):
 
 
 def run_paper(generate, bank, on_progress=None):
-    """跑完整张卷子：逐题生成作答，出总分 + 分项。
+    """跑完整张卷子：逐题生成作答，出总分 + 分项 + 每题明细。
     generate(prompt, max_new) 是当前选中的提供方（.npz 经
-    Game.generate_clean，Ollama 经 HTTP）；on_progress(done, total)
-    在后台线程里被调，只写计数，不碰界面。"""
+    Game.generate_clean，Ollama/云端经 HTTP）；on_progress(done,
+    total) 在后台线程里被调，只写计数，不碰界面。"""
     details = []
-    q = {str(i): [0, N_PER_TYPE] for i in range(4)}
+    q = {}
+    for question in bank:
+        q.setdefault(str(ALL_TYPES.index(question["type"])),
+                     [0, 0])[1] += 1
     correct = 0
     invalid = 0
     for i, question in enumerate(bank):
         passed, inv, orig, var = run_question(generate, question)
-        qi = TYPES.index(question["type"])
+        qi = str(ALL_TYPES.index(question["type"]))
         if passed:
             correct += 1
-            q[str(qi)][0] += 1
+            q[qi][0] += 1
         if inv:
             invalid += 1
         details.append({"id": question["id"], "type": question["type"],
                         "ok": passed, "invalid": inv,
+                        "orig_ok": passed or inv,
+                        "var_ok": (True if passed else
+                                   False if inv else None),
                         "orig": orig, "var": var})
         if on_progress is not None:
             on_progress(i + 1, len(bank))
-    return {"paper": PAPER_ID, "total": len(bank), "correct": correct,
+    paper = bank[0].get("paper", PAPER_ID) if bank else PAPER_ID
+    return {"paper": paper, "total": len(bank), "correct": correct,
             "invalid": invalid, "q": q, "details": details}
 
 
 def score_lines(result):
-    """一张卷子的分数行：总分 + 四种本事分项 + 变体失效数。"""
+    """一张卷子的分数行：总分 + 各题型分项 + 变体失效数。
+    分项按记录里实际有的题型列（v1 是 Q0-Q3，v2 是 Q0-Q6）。"""
     q = result.get("q") or {}
     parts = []
-    for i in range(4):
-        v = q.get(str(i)) or q.get(i) or [0, 0]
-        parts.append(f"Q{i} {v[0]}/{v[1]}")
+    for k in sorted(q, key=lambda x: int(x)):
+        v = q.get(k) or [0, 0]
+        parts.append(f"Q{k} {v[0]}/{v[1]}")
     line = (f"总分 {result.get('correct', 0)}/{result.get('total', 0)}，"
             + "、".join(parts))
     if result.get("invalid"):

@@ -296,6 +296,47 @@ def main():
         assert "模型" in cmp_text and "人" in cmp_text, cmp_text
         assert "22/24" in cmp_text and "24/24" in cmp_text, cmp_text
         assert "Q0 5/6" in cmp_text and "Q2 6/6" in cmp_text, cmp_text
+        # ---- 考场 v2：切卷子，人点选跑完 30 道，记录带每题明细 ----
+        win.exam_paper_combo.setCurrentIndex(1)
+        app.processEvents()
+        assert win._exam_paper == ex.PAPER_V2_ID
+        assert "paper-v2" in win.exam_cmp_text.toPlainText()
+        win.exam_human_btn.click()
+        app.processEvents()
+        clicks = 0
+        while win._exam_busy and clicks < 70:
+            cur = win._exam_current
+            btn = next((b for b in win._exam_option_buttons
+                        if b.text() == cur["answer"]), None)
+            assert btn is not None, (cur["id"], [b.text() for b in
+                                                 win._exam_option_buttons])
+            btn.click()
+            app.processEvents()
+            clicks += 1
+        assert not win._exam_busy, "人考 v2 卷子没跑完"
+        assert "30/30" in win.exam_result.text(), win.exam_result.text()
+        runs = bm.load_results(results_path)["runs"]
+        v2_runs = [r for r in runs if r.get("paper") == ex.PAPER_V2_ID]
+        assert len(v2_runs) == 1 and v2_runs[0]["correct"] == 30, v2_runs
+        assert v2_runs[0]["q"]["6"] == [6, 6], v2_runs[0]["q"]
+        assert len(v2_runs[0]["details"]) == 30
+        assert all(d["orig_ok"] and d["var_ok"]
+                   for d in v2_runs[0]["details"])
+        # 旧格式记录（无 details、只有 Q0-Q3）混进来，对照页不崩。
+        bm.append_run(results_path,
+                      {"kind": "exam", "paper": ex.PAPER_V2_ID,
+                       "provider": "npz", "model": "旧模型",
+                       "time": "2026-12-10 00:00", "steps": 24,
+                       "correct": 14, "invalid": 3,
+                       "q": {"0": [6, 6], "1": [6, 6],
+                             "2": [2, 6], "3": [0, 6]}})
+        win._refresh_exam()
+        assert "旧模型" in win.exam_cmp_text.toPlainText()
+        # 切回 v1，v1 对照还在。
+        win.exam_paper_combo.setCurrentIndex(0)
+        app.processEvents()
+        assert win._exam_paper == ex.PAPER_ID
+        assert "22/24" in win.exam_cmp_text.toPlainText()
         # ---- 换模型回第一页 ----
         back = _find_button(win.play_pages["exam"], "← 返回")
         back.click()

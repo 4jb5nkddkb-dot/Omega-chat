@@ -58,7 +58,7 @@ import video_maker as vm  # 视频：输入提示词生成 MP4（v0.1.6，见 vi
 import ollama_provider as op  # 本地服务提供方：Ollama（只用标准库 urllib）
 import openai_compat_provider as ocp  # 云端模型提供方：OpenAI 兼容接口
 import benchmark as bm  # 模型成绩单：自动跑完记一条（benchmark_results.json）
-import exam as ex  # 考场 v1：同一张卷子，人机都考（exam_bank.jsonl）
+import exam as ex  # 考场：同一张卷子，人机都考（paper-v1-24 / paper-v2）
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
@@ -466,8 +466,11 @@ class MainWindow(QMainWindow):
         self._current_model = None  # 已加载的 ("npz", path) / ("ollama", 名)
         self._current_model_display = "—"
         self._run_recorded = True  # 没开跑就不记分；_run_begin 置 False
-        # 考场 v1 的状态：卷子只读一次；mode 是 None/"model"/"human"；
-        # _exam_current 是当前正在答的题（变体时是变体记录）。
+        # 考场的状态：卷子按 paper 各读一次缓存；mode 是
+        # None/"model"/"human"；_exam_current 是当前正在答的题
+        # （变体时是变体记录）。默认选 paper-v1-24，旧成绩可比。
+        self._exam_paper = ex.PAPER_ID
+        self._exam_banks = {}
         self._exam_bank = None
         self._exam_mode = None
         self._exam_busy = False
@@ -1268,13 +1271,19 @@ class MainWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 4, 4, 4)
-        self.exam_info = QLabel(
-            f"卷子 {ex.PAPER_ID} · 24 道 · Q0 在哪 / Q1 在场人物 / "
-            "Q2 随身物品 / Q3 白天黑夜，各 6 道。答对才出变体，"
-            "两道都对才算过；变体只改一个字段。")
+        self.exam_info = QLabel("")
         self.exam_info.setWordWrap(True)
         layout.addWidget(self.exam_info)
         row = QHBoxLayout()
+        row.addWidget(QLabel("卷子"))
+        self.exam_paper_combo = QComboBox()
+        for paper in ex.PAPERS:
+            self.exam_paper_combo.addItem(paper, paper)
+        self.exam_paper_combo.setCurrentIndex(
+            list(ex.PAPERS).index(self._exam_paper))
+        self.exam_paper_combo.currentIndexChanged.connect(
+            self._exam_paper_changed)
+        row.addWidget(self.exam_paper_combo)
         self.exam_model_btn = QPushButton("开始测评（模型）")
         self.exam_model_btn.clicked.connect(self._exam_start_model)
         row.addWidget(self.exam_model_btn)
@@ -1308,19 +1317,38 @@ class MainWindow(QMainWindow):
         self.exam_cmp_text = QPlainTextEdit()
         self.exam_cmp_text.setReadOnly(True)
         layout.addWidget(self.exam_cmp_text, 1)
+        self._exam_info_refresh()
         return page
 
+    def _exam_info_refresh(self):
+        self.exam_info.setText(
+            f"卷子 {ex.PAPER_LABELS[self._exam_paper]}答对才出变体，"
+            "两道都对才算过；变体只改一个字段。")
+
+    def _exam_paper_changed(self, _idx):
+        if self._exam_busy:
+            return
+        self._exam_paper = self.exam_paper_combo.currentData()
+        self._exam_bank = None
+        self._exam_info_refresh()
+        self._refresh_exam()
+
     def _exam_bank_load(self):
-        """卷子只读一次；读不到或不合法就 plain 报错，考场停在原地。"""
-        if self._exam_bank is not None:
+        """卷子按 paper 各读一次缓存；读不到或不合法就 plain 报错，
+        考场停在原地。"""
+        paper = self._exam_paper
+        if paper in self._exam_banks:
+            self._exam_bank = self._exam_banks[paper]
             return self._exam_bank
         try:
-            self._exam_bank = ex.load_bank()
+            bank = ex.load_bank(paper=paper)
         except Exception as e:  # noqa: BLE001 - 题库坏了不能崩游戏
             self._exam_bank = None
             self.exam_info.setText(f"题库打不开，考场先歇着：{e}")
             return None
-        return self._exam_bank
+        self._exam_banks[paper] = bank
+        self._exam_bank = bank
+        return bank
 
     def _exam_start_model(self):
         """模型考卷子：当前选中的提供方逐题生成作答，后台跑，界面不卡。
@@ -1341,6 +1369,7 @@ class MainWindow(QMainWindow):
         self._exam_prog = {"done": 0, "total": len(bank)}
         self.exam_model_btn.setEnabled(False)
         self.exam_human_btn.setEnabled(False)
+        self.exam_paper_combo.setEnabled(False)
         for b in self._exam_option_buttons:
             b.setVisible(False)
         self.exam_result.setText("")
@@ -1378,6 +1407,7 @@ class MainWindow(QMainWindow):
         self._exam_mode = None
         self.exam_model_btn.setEnabled(True)
         self.exam_human_btn.setEnabled(True)
+        self.exam_paper_combo.setEnabled(True)
         self.exam_progress.setText("")
         if kind != "ok":
             self.exam_result.setText(
@@ -1395,7 +1425,7 @@ class MainWindow(QMainWindow):
         kind 区分：exam 是卷子，auto 是 12 步循环）。"""
         record = {
             "kind": "exam",
-            "paper": ex.PAPER_ID,
+            "paper": result.get("paper", self._exam_paper),
             "provider": sel[0] if sel else "?",
             "model": display,
             "model_name": sel[1] if sel else "?",
@@ -1404,6 +1434,18 @@ class MainWindow(QMainWindow):
             "correct": result["correct"],
             "q": {str(k): v for k, v in result["q"].items()},
             "invalid": result.get("invalid", 0),
+            # 每题明细：事后能查哪题错（旧记录没有这个字段，
+            # 读取处都用 .get，成绩单页不崩）。答案截断 200 字。
+            "details": [
+                {"id": d.get("id"), "type": d.get("type"),
+                 "ok": bool(d.get("ok")),
+                 "invalid": bool(d.get("invalid")),
+                 "orig_ok": d.get("orig_ok"),
+                 "var_ok": d.get("var_ok"),
+                 "orig": (d.get("orig") or "")[:200],
+                 "var": (d.get("var") or "")[:200] if d.get("var")
+                        else None}
+                for d in result.get("details") or []],
         }
         bm.append_run(self._save_dir() / bm.RESULTS_FILE, record)
         return record
@@ -1424,6 +1466,7 @@ class MainWindow(QMainWindow):
         self._exam_results = []
         self.exam_model_btn.setEnabled(False)
         self.exam_human_btn.setEnabled(False)
+        self.exam_paper_combo.setEnabled(False)
         self.exam_result.setText("")
         self._exam_show_human_question()
 
@@ -1448,6 +1491,7 @@ class MainWindow(QMainWindow):
         q = self._exam_current
         if opt == q["answer"] and not self._exam_variant:
             # 原题点对了，出变体；变体也对了才算过。
+            self._exam_human_orig = opt
             self._exam_current = ex.apply_variant(bank[self._exam_idx])
             self._exam_variant = True
             self._exam_show_human_question()
@@ -1457,7 +1501,13 @@ class MainWindow(QMainWindow):
         self._exam_results.append(
             {"id": bank[self._exam_idx]["id"],
              "type": bank[self._exam_idx]["type"],
-             "ok": passed, "invalid": invalid})
+             "ok": passed, "invalid": invalid,
+             "orig_ok": passed or invalid,
+             "var_ok": (passed if self._exam_variant else None),
+             "orig": getattr(self, "_exam_human_orig", opt)
+                     if self._exam_variant else opt,
+             "var": opt if self._exam_variant else None})
+        self._exam_human_orig = None
         self._exam_idx += 1
         self._exam_variant = False
         if self._exam_idx >= len(bank):
@@ -1468,24 +1518,29 @@ class MainWindow(QMainWindow):
 
     def _exam_human_finish(self):
         bank = self._exam_bank
-        q = {str(i): [0, ex.N_PER_TYPE] for i in range(4)}
+        q = {}
+        for question in bank:
+            q.setdefault(str(ex.ALL_TYPES.index(question["type"])),
+                         [0, 0])[1] += 1
         correct = 0
         invalid = 0
         for r in self._exam_results:
-            qi = ex.TYPES.index(r["type"])
+            qi = str(ex.ALL_TYPES.index(r["type"]))
             if r["ok"]:
                 correct += 1
-                q[str(qi)][0] += 1
+                q[qi][0] += 1
             if r["invalid"]:
                 invalid += 1
-        result = {"paper": ex.PAPER_ID, "total": len(bank),
-                  "correct": correct, "invalid": invalid, "q": q}
+        result = {"paper": self._exam_paper, "total": len(bank),
+                  "correct": correct, "invalid": invalid, "q": q,
+                  "details": list(self._exam_results)}
         self._exam_save_record(("human", "人"), "人", result)
         self._exam_busy = False
         self._exam_mode = None
         self._exam_current = None
         self.exam_model_btn.setEnabled(True)
         self.exam_human_btn.setEnabled(True)
+        self.exam_paper_combo.setEnabled(True)
         self.exam_progress.setText("")
         for b in self._exam_option_buttons:
             b.setVisible(False)
@@ -1501,17 +1556,19 @@ class MainWindow(QMainWindow):
         self._exam_bank_load()
         runs = bm.exam_runs(
             bm.load_results(self._save_dir() / bm.RESULTS_FILE)["runs"])
-        runs = [r for r in runs if r.get("paper") == ex.PAPER_ID]
+        runs = [r for r in runs if r.get("paper") == self._exam_paper]
         model_runs = [r for r in runs if r.get("provider") != "human"]
         human_runs = [r for r in runs if r.get("provider") == "human"]
-        lines = [f"人机对照（卷子 {ex.PAPER_ID}）："]
+        lines = [f"人机对照（卷子 {self._exam_paper}）："]
 
         def _line(label, r):
+            # 分项按记录里实际有的题型列；旧记录只有 Q0-Q3，
+            # 没有 details 也不影响这里（只读总分/分项）。
             q = r.get("q") or {}
             parts = []
-            for i in range(4):
-                v = q.get(str(i)) or q.get(i) or [0, 0]
-                parts.append(f"Q{i} {v[0]}/{v[1]}")
+            for k in sorted(q, key=lambda x: int(x)):
+                v = q.get(k) or [0, 0]
+                parts.append(f"Q{k} {v[0]}/{v[1]}")
             s = (f"  {label} · {r.get('time', '?')}："
                  f"总分 {r.get('correct', 0)}/{r.get('steps', 0)}，"
                  + "、".join(parts))
