@@ -5,7 +5,9 @@
 全链路。不用真 Key、不用真联网。假服务只认两条路：
 GET /models（两个模型），POST /chat/completions（写死的回复，末尾带
 一个《移动》工具调用）。MODE 可以切 "unauthorized"（401）、
-"empty"（回空话）、"slow"（慢回）三档，验失败的人话。
+"empty"（回空话）、"slow"（慢回）、"emptylist"（模型列表为空）、
+"nomodels"（没有 /models 接口，404）、"badmodel"（模型名不存在，
+chat 回 404）几档，验失败的人话和手填兜底。
 
 运行：QT_QPA_PLATFORM=offscreen ~/workspace/qt-venv/bin/python \
          tests/openai_fake_server_test.py
@@ -36,7 +38,8 @@ CANNED_REPLY = "你在花果山。《移动》水帘洞】"
 
 
 class FakeOpenAI(BaseHTTPRequestHandler):
-    mode = "ok"  # ok | unauthorized | empty | slow
+    # ok | unauthorized | empty | slow | emptylist | nomodels | badmodel
+    mode = "ok"
 
     def log_message(self, *a):  # 测试输出里不刷访问日志
         pass
@@ -58,6 +61,10 @@ class FakeOpenAI(BaseHTTPRequestHandler):
         if self.path != "/models":
             self._json({"error": "not found"}, code=404)
             return
+        if FakeOpenAI.mode == "nomodels":
+            # 服务没有 /models 接口：不管 Key 对不对都 404。
+            self._json({"error": "not found"}, code=404)
+            return
         if FakeOpenAI.mode == "slow":
             time.sleep(1.5)
         if not self._check_auth():
@@ -66,6 +73,9 @@ class FakeOpenAI(BaseHTTPRequestHandler):
                                   "code": "invalid_api_key"}}, code=401)
             return
         REQUESTS.append(("GET", "/models", None))
+        if FakeOpenAI.mode == "emptylist":
+            self._json({"object": "list", "data": []})
+            return
         self._json({"object": "list", "data": [
             {"id": "gpt-4o-mini", "object": "model"},
             {"id": "gpt-4o", "object": "model"}]})
@@ -84,6 +94,12 @@ class FakeOpenAI(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n).decode("utf-8"))
         REQUESTS.append(("POST", "/chat/completions", body))
+        if FakeOpenAI.mode == "badmodel":
+            # 模型名在这个地址上不存在：chat 回 404。
+            self._json({"error": {"message": "model not found",
+                                  "type": "invalid_request_error",
+                                  "code": "model_not_found"}}, code=404)
+            return
         if FakeOpenAI.mode == "empty":
             content = "   "
         else:
@@ -165,6 +181,17 @@ def main():
         except RuntimeError as e:
             assert "空话" in str(e), e
         FakeOpenAI.mode = "ok"
+        # 模型名不存在（chat 回 404）：要指明是模型名的问题，
+        # 指向回第一页核对/自动识别，不许说服务断了。
+        FakeOpenAI.mode = "badmodel"
+        try:
+            prov.generate("hi", 16)
+            raise AssertionError("模型名不存在该抛错")
+        except RuntimeError as e:
+            assert "没有「gpt-4o-mini」这个模型名" in str(e), e
+            assert "404" in str(e) and "自动识别" in str(e), e
+            assert "服务断了" not in str(e), e
+        FakeOpenAI.mode = "ok"
         # 死服务：要说连不上。
         dead = ocp.OpenAICompatProvider("gpt-4o-mini",
                                         base_url="http://127.0.0.1:9",
@@ -195,12 +222,14 @@ def main():
         with tempfile.TemporaryDirectory() as d:
             win = qt.MainWindow(ckpt=None, data_dir=d)
             win.show()
-            # 三行都空着，点连接先拦模型名；只填模型名再点，拦 Key。
+            # 三行都空着，点连接先拦 Key（模型名可留空，连接后自动
+            # 识别）；只填模型名再点，还是拦 Key。
             assert win.openai_base_edit.placeholderText().endswith("/v1")
             assert win.openai_key_edit.echoMode() == QLineEdit.EchoMode.Password
             win.openai_connect_btn.click()
             app.processEvents()
-            assert "模型名" in win.openai_status_label.text()
+            assert "先填 Key" in win.openai_status_label.text(), \
+                win.openai_status_label.text()
             win.openai_model_edit.setText("gpt-4o-mini")
             win.openai_connect_btn.click()
             app.processEvents()
@@ -278,6 +307,103 @@ def main():
             assert not win.openai_cards, "错 Key 不该出卡"
             assert not (Path(d) / "openai_key.txt").exists(), \
                 "错 Key 不该存 Key 文件"
+            win.close()
+            FakeOpenAI.mode = "ok"
+        # ---- 界面层：只填地址 + Key，自动列出模型，下拉点选出卡 ----
+        with tempfile.TemporaryDirectory() as d:
+            win = qt.MainWindow(ckpt=None, data_dir=d)
+            win.show()
+            assert not win.openai_model_combo.isVisible(), \
+                "没连接之前下拉该藏着"
+            win.openai_base_edit.setText(base)
+            win.openai_key_edit.setText("test-key")
+            # 模型名留空点连接：该列出假服务的两个模型。
+            win.openai_connect_btn.click()
+            ok = _pump_until(
+                app, lambda: win.openai_model_combo.isVisible(),
+                timeout=10.0)
+            assert ok, win.openai_status_label.text()
+            names = [win.openai_model_combo.itemText(i)
+                     for i in range(win.openai_model_combo.count())]
+            assert names == ["gpt-4o", "gpt-4o-mini"], names
+            assert "共 2 个模型" in win.openai_status_label.text()
+            assert not win.openai_cards, "还没选模型，不该出卡"
+            assert win.openai_key_edit.text() == "", "连上后 Key 框要清空"
+            assert (Path(d) / "openai_key.txt").read_text(
+                encoding="utf-8").strip() == "test-key"
+            # 在下拉里选 gpt-4o-mini：模型名框填好、配置存好、卡出来。
+            idx = names.index("gpt-4o-mini")
+            win.openai_model_combo.setCurrentIndex(idx)
+            win.openai_model_combo.activated.emit(idx)
+            app.processEvents()
+            assert win.openai_model_edit.text() == "gpt-4o-mini"
+            assert "gpt-4o-mini" in win.openai_cards
+            cfg = json.loads((Path(d) / "openai_config.json").read_text(
+                encoding="utf-8"))
+            assert cfg == {"base_url": base, "model": "gpt-4o-mini"}, cfg
+            # 点卡选中：记住 provider openai，Key 没进 last_model。
+            win.openai_cards["gpt-4o-mini"].click()
+            app.processEvents()
+            assert win.game is not None and win.game.provider is not None
+            assert win.game.provider.kind == "openai"
+            saved = json.loads((Path(d) / "last_model.json").read_text(
+                encoding="utf-8"))
+            assert saved == {"provider": "openai",
+                             "model": "gpt-4o-mini"}, saved
+            assert "test-key" not in (Path(d) / "last_model.json").read_text(
+                encoding="utf-8")
+            win.close()
+        # ---- 界面层：列表为空，提示手填；手填后直连出卡 ----
+        with tempfile.TemporaryDirectory() as d:
+            win = qt.MainWindow(ckpt=None, data_dir=d)
+            win.show()
+            FakeOpenAI.mode = "emptylist"
+            win.openai_base_edit.setText(base)
+            win.openai_key_edit.setText("test-key")
+            win.openai_connect_btn.click()
+            ok = _pump_until(
+                app, lambda: "手填模型名" in win.openai_status_label.text(),
+                timeout=10.0)
+            assert ok, win.openai_status_label.text()
+            assert not win.openai_model_combo.isVisible()
+            assert not win.openai_cards, "列表为空不该出卡"
+            # Key 验过了（列表空也算）：已存本机、输入框清空。
+            assert win.openai_key_edit.text() == ""
+            assert (Path(d) / "openai_key.txt").exists()
+            # 手填模型名再点连接：直接用填的，出卡（Key 用存好的）。
+            win.openai_model_edit.setText("gpt-4o-mini")
+            win.openai_connect_btn.click()
+            ok = _pump_until(
+                app, lambda: "gpt-4o-mini" in win.openai_cards,
+                timeout=10.0)
+            assert ok, win.openai_status_label.text()
+            win.close()
+            FakeOpenAI.mode = "ok"
+        # ---- 界面层：服务没有 /models 接口，手填模型名兜底 ----
+        with tempfile.TemporaryDirectory() as d:
+            win = qt.MainWindow(ckpt=None, data_dir=d)
+            win.show()
+            FakeOpenAI.mode = "nomodels"
+            win.openai_base_edit.setText(base)
+            win.openai_key_edit.setText("test-key")
+            win.openai_connect_btn.click()
+            ok = _pump_until(
+                app, lambda: "手填模型名" in win.openai_status_label.text(),
+                timeout=10.0)
+            assert ok, win.openai_status_label.text()
+            assert not win.openai_cards
+            assert not (Path(d) / "openai_key.txt").exists(), \
+                "Key 没验过，不该存"
+            assert win.openai_key_edit.text() == "test-key", \
+                "Key 留在输入框里，填完模型名再点连接还用得上"
+            win.openai_model_edit.setText("gpt-4o-mini")
+            win.openai_connect_btn.click()
+            ok = _pump_until(
+                app, lambda: "gpt-4o-mini" in win.openai_cards,
+                timeout=10.0)
+            assert ok, win.openai_status_label.text()
+            assert "没返回模型列表" in win.openai_status_label.text()
+            assert (Path(d) / "openai_key.txt").exists()
             win.close()
             FakeOpenAI.mode = "ok"
     finally:

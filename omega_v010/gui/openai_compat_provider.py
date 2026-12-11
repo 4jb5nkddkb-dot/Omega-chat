@@ -133,6 +133,11 @@ class OpenAICompatProvider:
             if e.code in (401, 403):
                 raise RuntimeError(
                     "Key 不对（云端返回 401），检查一下 Key 是不是填错了")
+            if e.code == 404:
+                raise RuntimeError(
+                    f"这个地址上没有「{self.model}」这个模型名"
+                    "（云端返回 404），回第一页核对模型名，"
+                    "或清空模型名点“连接”自动识别。")
             raise RuntimeError(f"云端返回 {e.code}：{e.reason}")
         except urllib.error.URLError as e:
             if _is_timeout(e):

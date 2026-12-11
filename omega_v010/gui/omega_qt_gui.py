@@ -562,7 +562,8 @@ class MainWindow(QMainWindow):
         self.openai_key_edit.setEchoMode(QLineEdit.Password)
         layout.addWidget(self.openai_key_edit)
         self.openai_model_edit = QLineEdit()
-        self.openai_model_edit.setPlaceholderText("模型名，如 gpt-4o-mini")
+        self.openai_model_edit.setPlaceholderText(
+            "模型名可留空（连接后自动识别），也可手填")
         layout.addWidget(self.openai_model_edit)
         self.openai_connect_btn = QPushButton("连接")
         self.openai_connect_btn.clicked.connect(self._on_openai_connect)
@@ -571,6 +572,13 @@ class MainWindow(QMainWindow):
         self.openai_status_label.setStyleSheet(f"color: {INK_SOFT};")
         self.openai_status_label.setWordWrap(True)
         layout.addWidget(self.openai_status_label)
+        # 连接后服务返回的模型列表：下拉选一个，选完出卡。没连上之前藏着。
+        self.openai_model_combo = QComboBox()
+        self.openai_model_combo.setVisible(False)
+        self.openai_model_combo.activated.connect(
+            self._on_openai_model_picked)
+        layout.addWidget(self.openai_model_combo)
+        self._openai_connected_base = None  # 最近一次连上的地址
         self.openai_cards_box = QVBoxLayout()
         self.openai_cards_box.setSpacing(6)
         layout.addLayout(self.openai_cards_box)
@@ -675,8 +683,8 @@ class MainWindow(QMainWindow):
             self._refresh_openai_cards(last[1])
 
     def _refresh_openai_cards(self, model):
-        """画第一页的云端模型卡（只有用户填的那一个，和 Ollama 卡一样点选）。
-        model 为空就不画卡。"""
+        """画第一页的云端模型卡（用户选定/手填的那一个，和 Ollama 卡
+        一样点选）。model 为空就不画卡。"""
         while self.openai_cards_box.count():
             w = self.openai_cards_box.takeAt(0).widget()
             if w is not None:
@@ -701,15 +709,14 @@ class MainWindow(QMainWindow):
             self._mark_model_card(last)
 
     def _on_openai_connect(self):
-        """“连接”按钮：拿三行填的值探一下云端服务。探测在后台跑，界面不卡；
-        成功才存配置和 Key（只在用户新输了 Key 时才重写 Key 文件），
-        失败只在界面写一句人话，不弹窗。"""
+        """“连接”按钮：拿地址 + Key 探一下云端服务，模型名可留空。
+        探测在后台跑，界面不卡。模型名填了就直接用填的；没填就把
+        服务返回的模型列表列出来让用户选。成功才存配置和 Key（只在
+        用户新输了 Key 时才重写 Key 文件），失败只在界面写一句人话，
+        不弹窗。"""
         base_url = self.openai_base_edit.text().strip() or ocp.DEFAULT_BASE_URL
         typed_key = self.openai_key_edit.text().strip()
         model = self.openai_model_edit.text().strip()
-        if not model:
-            self.openai_status_label.setText("先填模型名。")
-            return
         api_key = typed_key or load_openai_key(self._save_dir())
         if not api_key:
             self.openai_status_label.setText("先填 Key。")
@@ -727,21 +734,80 @@ class MainWindow(QMainWindow):
             self.openai_status_label.setText(f"连接失败：{val}")
             return
         models, reason = val
-        if models is None:
+        if models is None and reason in ("unauthorized", "unreachable",
+                                         "timeout"):
             msg = {
                 "unauthorized": "Key 不对（云端返回 401/403），检查一下 Key。",
                 "unreachable": "连不上这个地址，检查一下地址、网络。",
                 "timeout": "连云端服务超时，网络可能太慢，再试一次。",
-            }.get(reason, f"连不上云端服务（{reason or '未知原因'}）。")
+            }[reason]
             self.openai_status_label.setText(msg)
             return
-        save_openai_config(base_url, model, self._save_dir())
+        # 服务应了：models 是列表（可能为空）；models 为 None 且走到
+        # 这里，说明服务没有 /models 接口（error / http xxx），Key
+        # 还没验过，手填模型名兜底。
+        self._openai_connected_base = base_url
+        if model:
+            # 手填模型名：直接用他填的，不看列表。
+            save_openai_config(base_url, model, self._save_dir())
+            if typed_key:
+                save_openai_key(typed_key, self._save_dir())
+                self.openai_key_edit.clear()
+            self.openai_model_combo.setVisible(False)
+            if models is not None:
+                self.openai_status_label.setText(
+                    f"已连上云端服务（能查到 {len(models)} 个模型）。"
+                    "点下面卡片选这个模型。")
+            else:
+                self.openai_status_label.setText(
+                    "这个服务没返回模型列表，先按手填的模型名用。"
+                    "点下面卡片选这个模型。")
+            self._refresh_openai_cards(model)
+            return
+        if not models:
+            # 没填模型名，列表也没回来：提示手填。Key 验过了
+            # （列表为空也算）才存；没验过就留在输入框里，
+            # 用户填完模型名再点连接时还用得上。
+            cfg = load_openai_config(self._save_dir())
+            save_openai_config(base_url, cfg.get("model", ""),
+                               self._save_dir())
+            if typed_key and models is not None:
+                save_openai_key(typed_key, self._save_dir())
+                self.openai_key_edit.clear()
+            self.openai_model_combo.setVisible(False)
+            self.openai_status_label.setText(
+                "连上了，但服务没返回模型列表。"
+                "在上面手填模型名，再点“连接”。")
+            return
+        # 列表回来了：列出来让用户选，选完出卡。
+        cfg = load_openai_config(self._save_dir())
+        save_openai_config(base_url, cfg.get("model", ""), self._save_dir())
         if typed_key:
             save_openai_key(typed_key, self._save_dir())
-        self.openai_key_edit.clear()
+            self.openai_key_edit.clear()
+        names = [m["name"] for m in models]
+        combo = self.openai_model_combo
+        combo.clear()
+        combo.addItems(names)
+        if cfg.get("model") in names:
+            combo.setCurrentIndex(names.index(cfg["model"]))
+        combo.setVisible(True)
         self.openai_status_label.setText(
-            f"已连上云端服务（能查到 {len(models)} 个模型）。"
-            "点下面卡片选这个模型。")
+            f"已连上云端服务，共 {len(names)} 个模型。在下面选一个。")
+
+    def _on_openai_model_picked(self, index):
+        """用户在下拉里选了云端模型：填回模型名框、存配置、出卡。
+        点卡才真正进小世界，和 Ollama 卡一样。"""
+        model = self.openai_model_combo.itemText(index).strip()
+        if not model:
+            return
+        base_url = (self._openai_connected_base
+                    or self.openai_base_edit.text().strip()
+                    or ocp.DEFAULT_BASE_URL)
+        self.openai_model_edit.setText(model)
+        save_openai_config(base_url, model, self._save_dir())
+        self.openai_status_label.setText(
+            f"已选 {model}。点下面卡片选这个模型。")
         self._refresh_openai_cards(model)
 
     def _mark_model_card(self, sel):
@@ -1315,7 +1381,7 @@ class MainWindow(QMainWindow):
         self.exam_progress.setText("")
         if kind != "ok":
             self.exam_result.setText(
-                f"测评出错：{val}（模型服务断了？回第一页换个模型再试。）")
+                f"测评出错：{val}（回第一页换个模型再试。）")
             self._log(f"考场测评出错：{val}")
             return
         record = self._exam_save_record(sel, display, val)
@@ -2237,7 +2303,7 @@ class MainWindow(QMainWindow):
             return
         if kind != "ok":
             self._log(f"内核这一步没跑成：{val}")
-            self._set_status("模型服务断了，自动玩停止；回第一页换个模型再试。")
+            self._set_status(f"自动玩停止：{val}")
             self._kernel_finish()
             return
         label, reply, err, note = val
