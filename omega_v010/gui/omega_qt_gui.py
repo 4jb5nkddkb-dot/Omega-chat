@@ -58,6 +58,8 @@ import video_maker as vm  # 视频：输入提示词生成 MP4（v0.1.6，见 vi
 import ollama_provider as op  # 本地服务提供方：Ollama（只用标准库 urllib）
 import openai_compat_provider as ocp  # 云端模型提供方：OpenAI 兼容接口
 import benchmark as bm  # 模型成绩单：自动跑完记一条（benchmark_results.json）
+import auto_trace as at  # 12 步逐歩偏离判定（确定性规则）
+import resident_arena as ra  # 常驻游戏场：三节奏计分、迟到单列
 import exam as ex  # 考场：同一张卷子，人机都考（paper-v1-24 / paper-v2）
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
@@ -466,6 +468,9 @@ class MainWindow(QMainWindow):
         self._current_model = None  # 已加载的 ("npz", path) / ("ollama", 名)
         self._current_model_display = "—"
         self._run_recorded = True  # 没开跑就不记分；_run_begin 置 False
+        self._run_trace = []       # 本次自动跑的逐歩判定行（auto_trace）
+        self._run_before = None    # 当前步的步前世界快照
+        self._resident_busy = False  # 常驻游戏场三节奏测评进行中
         # 考场的状态：卷子按 paper 各读一次缓存；mode 是
         # None/"model"/"human"；_exam_current 是当前正在答的题
         # （变体时是变体记录）。默认选 paper-v1-24，旧成绩可比。
@@ -931,7 +936,7 @@ class MainWindow(QMainWindow):
         small = QHBoxLayout()
         small.addStretch(1)
         for kind, title in (("lessons", "课程"), ("log", "世界日志"),
-                            ("bench", "成绩单")):
+                            ("bench", "成绩单"), ("resident", "常驻游戏场")):
             b = QPushButton(title)
             b.setObjectName("smallEntry")
             b.clicked.connect(lambda _c=False, k=kind: self._show_play(k))
@@ -956,6 +961,8 @@ class MainWindow(QMainWindow):
             "lessons": self._play_page("课程", self._build_lessons_page()),
             "log": self._play_page("世界日志", self._build_world_log_page()),
             "bench": self._play_page("成绩单", self._build_bench_page()),
+            "resident": self._play_page("常驻游戏场",
+                                        self._build_resident_page()),
             "exam": self._play_page("考场", self._build_exam_page()),
         }
         for p in self.play_pages.values():
@@ -1137,7 +1144,7 @@ class MainWindow(QMainWindow):
 
     # ---- 页间导航 ----
     def _show_model_page(self):
-        if self.busy:
+        if self.busy or self._resident_busy:
             self._set_status("模型在想，等一下再换。")
             return
         self.stack.setCurrentWidget(self.page_model)
@@ -1187,8 +1194,9 @@ class MainWindow(QMainWindow):
     def _refresh_bench(self):
         if not hasattr(self, "bench_text"):
             return
-        runs = bm.auto_runs(
-            bm.load_results(self._save_dir() / bm.RESULTS_FILE)["runs"])
+        all_runs = bm.load_results(
+            self._save_dir() / bm.RESULTS_FILE)["runs"]
+        runs = bm.auto_runs(all_runs)
         lines = []
         best = bm.best_by_model(runs)
         if best:
@@ -1200,8 +1208,23 @@ class MainWindow(QMainWindow):
             lines.append("历史跑分（新的在前）：")
             for r in reversed(runs):
                 lines.append(f"  {bm.format_record_line(r)}")
+            lines.append("")
+            # 最近两次逐歩并排对照；旧记录没逐歩数据就整列明说，不补造。
+            latest = runs[-1]
+            previous = runs[-2] if len(runs) > 1 else None
+            lines.append("最近两次逐歩对照：")
+            lines.append(at.format_trace_comparison(latest, previous))
+            lines.append("")
+            lines.append("最新一次逐歩明细：")
+            lines.append(at.format_trace_table(latest.get("step_trace")))
         else:
             lines.append("还没跑过分：进“问一问”跑一次内核自动玩，跑完就记一条。")
+        resident = bm.resident_runs(all_runs)
+        if resident:
+            lines.append("")
+            lines.append("常驻游戏场（三种节奏分开记，迟到单列）：")
+            for r in reversed(resident):
+                lines.append(f"  {bm.format_resident_line(r)}")
         self.bench_text.setPlainText("\n".join(lines))
 
     def _run_begin(self):
@@ -1210,6 +1233,8 @@ class MainWindow(QMainWindow):
         self._run_total0 = self.game.total
         self._run_q = {0: [0, 0], 1: [0, 0], 2: [0, 0], 3: [0, 0]}
         self._run_steps = 0
+        self._run_trace = []
+        self._run_before = None
         self._run_recorded = False
 
     def _run_tally(self, label, err):
@@ -1248,6 +1273,14 @@ class MainWindow(QMainWindow):
             "correct": self.game.correct - self._run_correct0,
             "q": {str(k): v for k, v in self._run_q.items()},
         }
+        # 逐歩表是新增字段：原有总分/Q0-Q3 口径不变。没采到逐歩
+        # （例如测试里手工 tally）就不写这个字段，成绩单页显示
+        # 「无逐歩数据」，和旧记录同一种待遇，不补造。
+        if self._run_trace:
+            record["step_trace"] = list(self._run_trace)
+            record["first_deviation_step"] = at.first_deviation(
+                self._run_trace)
+            record["trace_counts"] = at.trace_counts(self._run_trace)
         bm.append_run(self._save_dir() / bm.RESULTS_FILE, record)
         return record
 
@@ -1258,12 +1291,115 @@ class MainWindow(QMainWindow):
         prev = [r for r in runs if r is not record]
         best = bm.best_by_model(prev).get(record["model"])
         msg = f"本次成绩：{bm.format_record_line(record)}"
+        if record.get("step_trace"):
+            msg += f"\n逐歩：{at.trace_summary(record['step_trace'])}"
         if best is not None:
             msg += f"\n该模型历史最好：{bm.format_record_line(best)}"
         else:
             msg += "\n这是该模型的第一次跑分。"
         self._log(f"成绩单——{msg}")
         QMessageBox.information(self, "成绩单", msg)
+        self._refresh_bench()
+
+    # ---- 常驻游戏场：世界按节拍走，同一任务三节奏分别计分 ----
+    def _build_resident_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 4, 4, 4)
+        intro = QLabel(
+            f"常驻任务：{ra.TASK_TEXT}。同一任务依次在暂停、半速、常速"
+            "三种节奏下各跑一遍，结果分开记、不合并总分；行动超过该"
+            "节奏时限记为「迟到」类失败，不并入做错。模型只读状态提"
+            "行动，规则与判分由确定性代码决定。常驻世界是独立的一局，"
+            "不碰主游戏存档。")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.resident_status = QLabel("还没开始。点下面按钮，用当前模型跑三节奏。")
+        self.resident_status.setWordWrap(True)
+        self.resident_status.setMinimumHeight(40)
+        layout.addWidget(self.resident_status)
+        self.resident_btn = QPushButton("开始三节奏测评（暂停 / 半速 / 常速）")
+        self.resident_btn.setObjectName("autoBtn")
+        self.resident_btn.clicked.connect(self._resident_start)
+        layout.addWidget(self.resident_btn)
+        self.resident_text = QPlainTextEdit()
+        self.resident_text.setReadOnly(True)
+        self.resident_text.setFont(QFont(FONT_MONO, 10))
+        self.resident_text.setPlainText(
+            "世界状态会随节拍在这里推进：每回合先显示当前状态，"
+            "判定后追加一行结果。")
+        layout.addWidget(self.resident_text, 1)
+        return page
+
+    def _resident_start(self):
+        if self._resident_busy or self.busy or self.auto_running:
+            return
+        if self.game is None:
+            self._set_status("先回第一页选个模型。")
+            return
+        game = self.game
+        sel = self._current_model
+        display = self._current_model_display
+        self._resident_busy = True
+        self.resident_btn.setEnabled(False)
+        self.resident_status.setText("常驻测评进行中：世界在走，模型在想…")
+        box = {"lines": [], "status": ""}
+
+        def _callback(session, phase):
+            box["status"] = session.status_text()
+            if phase == "judged" and session.rows:
+                row = session.rows[-1]
+                box["lines"].append(
+                    f"[{ra.SPEED_LABELS[session.speed]}] 第 {row['turn']} 回合 "
+                    f"[{row['category']}] {row['before']} → {row['after']}"
+                    f"｜{row['reason']}")
+
+        def _run():
+            try:
+                box["res"] = ("ok", ra.run_all_speeds(
+                    lambda p, m: game.generate_clean(p, m),
+                    callback=_callback))
+            except Exception as e:  # noqa: BLE001 - 后台异常带回界面
+                box["res"] = ("err", f"{type(e).__name__}：{e}")
+
+        threading.Thread(target=_run, daemon=True).start()
+
+        def _poll():
+            if box["status"]:
+                self.resident_status.setText(box["status"])
+            if box["lines"]:
+                self.resident_text.setPlainText("\n".join(box["lines"]))
+                bar = self.resident_text.verticalScrollBar()
+                bar.setValue(bar.maximum())
+            if "res" not in box:
+                QTimer.singleShot(250, _poll)
+                return
+            self._resident_done(sel, display, box)
+
+        QTimer.singleShot(250, _poll)
+
+    def _resident_done(self, sel, display, box):
+        self._resident_busy = False
+        self.resident_btn.setEnabled(True)
+        kind, val = box["res"]
+        if kind != "ok":
+            self.resident_status.setText(f"常驻测评出错：{val}")
+            self._log(f"常驻游戏场测评出错：{val}")
+            return
+        record = ra.build_record(
+            sel[0] if sel else "?", display, val,
+            time.strftime("%Y-%m-%d %H:%M"))
+        bm.append_run(self._save_dir() / bm.RESULTS_FILE, record)
+        line = bm.format_resident_line(record)
+        done = " · ".join(
+            f"{ra.SPEED_LABELS[s]}"
+            f"{'完成' if record['results'][s]['completed'] else '未完成'}"
+            for s in ra.SPEEDS)
+        self.resident_status.setText(
+            f"测评完成，已记成绩单：{done}；迟到共 {record['late_total']} 次。")
+        lines = list(box["lines"]) + ["", line]
+        self.resident_text.setPlainText("\n".join(lines))
+        self._log(f"常驻游戏场——{line}")
         self._refresh_bench()
 
     # ---- 考场 v1：同一张卷子，人机都考 ----
@@ -1353,7 +1489,7 @@ class MainWindow(QMainWindow):
     def _exam_start_model(self):
         """模型考卷子：当前选中的提供方逐题生成作答，后台跑，界面不卡。
         跑的是捕获的 game（中途换模型不影响这张卷子）。"""
-        if self._exam_busy:
+        if self._exam_busy or self._resident_busy:
             return
         if self.game is None:
             self._set_status("先回第一页选个模型。")
@@ -2057,7 +2193,7 @@ class MainWindow(QMainWindow):
 
     # ---- 交互主干 ----
     def _do(self, label, fn):
-        if not self.game or self.busy:
+        if not self.game or self.busy or self._resident_busy:
             return
         game = self.game
         self.busy = True
@@ -2289,7 +2425,7 @@ class MainWindow(QMainWindow):
 
         没有桥接器就明说、不启动——固定轮换已经拿掉，不会悄悄轮换。
         手动查看、移动、拾取和对话不受影响。"""
-        if not self.game or self.auto_running:
+        if not self.game or self.auto_running or self._resident_busy:
             return
         bridge = ka.find_bridge()
         if bridge is None:
@@ -2346,6 +2482,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(300, self._kernel_tick)
             return
         raw = self.driver.last_raw_action
+        # 逐歩判定：执行前先拍步前快照，步后在 _kernel_step_done 里拍。
+        self._run_before = at.snapshot_state(self.game.state)
         if self.game.provider is not None:
             # Ollama：内核这一步的生成放后台，界面不卡；回来再走同一套收尾。
             game = self.game
@@ -2377,6 +2515,11 @@ class MainWindow(QMainWindow):
         self.driver.record_step(step, action, err, reply)
         self.game.record(f"[内核]{label}", reply, err, note)
         self._run_tally(label, err)
+        if self._run_before is not None:
+            self._run_trace.append(at.build_trace_row(
+                step, action, label, err, note, self._run_before,
+                at.snapshot_state(self.game.state)))
+            self._run_before = None
         mark = "✓ 答对" if err == 0.0 else "✗ 答错"
         extra = f"（内核给了白名单外的动作 {raw}，按 noop 处理）" if raw != action else ""
         self._log(f"内核选了 {action}：{label}{extra}")

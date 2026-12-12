@@ -127,7 +127,8 @@ def main():
         assert win.game.presence_packs == 5, win.game.presence_packs
         assert (Path(d) / "last_model.json").exists(), "上次选的模型没记住"
         assert set(win.kind_buttons) == {"ask", "video", "album", "exam",
-                                         "lessons", "log", "bench"}, \
+                                         "lessons", "log", "bench",
+                                         "resident"}, \
             set(win.kind_buttons)
         # ---- 考场页：进得去，人机对照两边都还是空 ----
         win.kind_buttons["exam"].click()
