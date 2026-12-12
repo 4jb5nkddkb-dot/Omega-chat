@@ -703,3 +703,37 @@ def journey_story(result, name="他"):
     parts = "、".join(f"{k} {shares[k]}%" for k in ordered)
     return (f"{name} · 完美通关：{_JOURNEY_TONE[top]}，走完了这一程——"
             f"{parts}，还有 5% 的神秘，留给他自己写。")
+
+
+# ---- 空白经页：那 5% 的神秘，留一行给走过的人自己写 ----
+# 见证说清了 95%，最后一行空着。谁填的、填了什么，存进存档目录，
+# 下次打开还在——线索不用解释，留白本身就是真的。
+SCRIPTURE_FILE = "scripture_page.json"
+
+
+def load_scripture(save_dir):
+    """读空白经页上已经写下的话；没有文件/坏文件都返回空表。"""
+    import json
+    from pathlib import Path
+    try:
+        data = json.loads((Path(save_dir) / SCRIPTURE_FILE)
+                          .read_text(encoding="utf-8"))
+        return [e for e in data if isinstance(e, dict) and e.get("line")]
+    except Exception:  # noqa: BLE001 - 经页读不出来就当还是空白
+        return []
+
+
+def append_scripture(save_dir, line, when=None):
+    """往空白经页写一句，返回写完的全部条目。空句不写。"""
+    import json
+    from datetime import datetime
+    from pathlib import Path
+    line = (line or "").strip()
+    entries = load_scripture(save_dir)
+    if not line:
+        return entries
+    entries.append({"time": when or datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "line": line[:200]})
+    (Path(save_dir) / SCRIPTURE_FILE).write_text(
+        json.dumps(entries, ensure_ascii=False, indent=1), encoding="utf-8")
+    return entries

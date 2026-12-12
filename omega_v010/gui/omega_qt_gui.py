@@ -1461,6 +1461,17 @@ class MainWindow(QMainWindow):
         self.exam_cmp_text = QPlainTextEdit()
         self.exam_cmp_text.setReadOnly(True)
         layout.addWidget(self.exam_cmp_text, 1)
+        # 空白经页：见证说清 95%，最后一行留给走过的人自己写。
+        srow = QHBoxLayout()
+        self.scripture_edit = QLineEdit()
+        self.scripture_edit.setPlaceholderText(
+            "空白经页：那 5% 的神秘，写一句留在这里…")
+        self.scripture_edit.returnPressed.connect(self._scripture_write)
+        srow.addWidget(self.scripture_edit, 1)
+        self.scripture_btn = QPushButton("写下")
+        self.scripture_btn.clicked.connect(self._scripture_write)
+        srow.addWidget(self.scripture_btn)
+        layout.addLayout(srow)
         self._exam_info_refresh()
         return page
 
@@ -1994,7 +2005,22 @@ class MainWindow(QMainWindow):
             lines.append(_line("人", human_runs[-1]))
         else:
             lines.append("  人还没考过这张卷子：点“人来考”。")
+        entries = ex.load_scripture(self._save_dir())
+        if entries:
+            lines.append("经页留白（走过的人写下的）：")
+            for e in entries[-12:]:
+                lines.append(f"  · {e['line']}（{e.get('time', '?')}）")
         self.exam_cmp_text.setPlainText("\n".join(lines))
+
+    def _scripture_write(self):
+        """往空白经页写一句：存进存档，见证区立刻能看见。"""
+        line = self.scripture_edit.text().strip()
+        if not line:
+            return
+        ex.append_scripture(self._save_dir(), line)
+        self.scripture_edit.clear()
+        self._log(f"空白经页写下：{line}")
+        self._refresh_exam()
 
     @staticmethod
     def _pill(text, color):
