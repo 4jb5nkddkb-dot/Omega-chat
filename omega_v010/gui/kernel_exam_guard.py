@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -170,7 +171,7 @@ class KernelExamGuard:
             self._tmp_dir = tempfile.TemporaryDirectory(prefix="omega_exam_kernel_")
             base_dir = Path(self._tmp_dir.name)
         else:
-            base_dir = Path(state_dir)
+            base_dir = Path(state_dir) / f"run_{time.time_ns()}"
             base_dir.mkdir(parents=True, exist_ok=True)
         self.state_path = str(base_dir / "exam_kernel_state.json")
         self.session = okp.ClosedLoopSession.from_preset(preset, state_path=self.state_path)

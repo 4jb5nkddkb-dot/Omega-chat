@@ -86,7 +86,18 @@ def test_kernel_exam_guard_improves_weak_model():
     )
 
 
+def test_consecutive_runs_same_state_dir_no_journal_conflict():
+    import tempfile
+    bank = ex.load_bank(paper=ex.PAPER_ID)[:4]
+    with tempfile.TemporaryDirectory() as d:
+        r1 = keg.run_guarded_paper(_weak_model_stub, bank, state_dir=d)
+        r2 = keg.run_guarded_paper(_weak_model_stub, bank, state_dir=d)
+        assert r1["kernel_stats"]["steps"] > 0
+        assert r2["kernel_stats"]["steps"] > 0
+
+
 if __name__ == "__main__":
     test_q5_variant_remote_clue()
     test_kernel_exam_guard_improves_weak_model()
+    test_consecutive_runs_same_state_dir_no_journal_conflict()
     print("ALL KERNEL EXAM GUARD TESTS PASSED")
