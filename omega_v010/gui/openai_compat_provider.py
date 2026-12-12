@@ -34,7 +34,7 @@ CHAT_TIMEOUT = 120  # 一轮问答最长等这么久（云端大模型慢慢想�
 # token；额度太小它光想就用完了，content 回空（2026-12-11 真机证据：
 # moonshotai/kimi-k3.1-pro 回了空话）。答案本身很短，下限抬到 2048
 # 让它想完再说，计分只读 content，不受思考过程影响。
-MIN_MAX_TOKENS = 2048
+MIN_MAX_TOKENS = 4096
 # 限流重试的等待秒数：免费云端接口限流很紧（2026-12-11 真机证据：
 # NVIDIA 免费接口考到第 5 题回 429），考场连着发几十个请求必撞。
 # 撞上 429/503 就等一会再发，最多重试这么多次；等的时候界面在后台
@@ -126,6 +126,10 @@ class OpenAICompatProvider:
     def generate(self, prompt, max_new):
         """同步调一轮聊天，返回纯文本。外壳在后台线程调它，界面不卡。
         地址错、Key 不对、超时了都抛异常，外壳接住后在终端区 plain 报错。"""
+        return self._generate_with_limit(
+            prompt, max(MIN_MAX_TOKENS, int(max_new)), allow_expand=True)
+
+    def _generate_with_limit(self, prompt, limit, allow_expand=True):
         body = json.dumps({
             "model": self.model,
             "messages": [
@@ -133,7 +137,7 @@ class OpenAICompatProvider:
                 {"role": "user", "content": prompt},
             ],
             "temperature": 0.0,
-            "max_tokens": max(MIN_MAX_TOKENS, int(max_new)),
+            "max_tokens": limit,
         }, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             self.base_url + "/chat/completions", data=body, method="POST",
@@ -191,6 +195,9 @@ class OpenAICompatProvider:
             reasoning = msg.get("reasoning_content") \
                 if isinstance(msg, dict) else ""
             if isinstance(reasoning, str) and reasoning.strip():
+                if allow_expand and limit < 8192:
+                    return self._generate_with_limit(
+                        prompt, 8192, allow_expand=False)
                 raise RuntimeError(
                     "云端模型只想了没说话（思考把额度用完了），"
                     "再试一次或换个模型")
