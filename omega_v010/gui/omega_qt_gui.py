@@ -26,6 +26,7 @@ import random
 import re
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from pathlib import Path
 
@@ -65,7 +66,7 @@ import kernel_exam_guard as keg  # Omega Cognitive Kernel v3.2+ 考场闭环护�
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v0.1.7"
+VERSION = "v0.1.8"
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -1427,6 +1428,9 @@ class MainWindow(QMainWindow):
         self.exam_kernel_btn = QPushButton("开始测评（模型 + Omega 内核）")
         self.exam_kernel_btn.clicked.connect(self._exam_start_kernel_model)
         row.addWidget(self.exam_kernel_btn)
+        self.exam_quad_btn = QPushButton("一键四方同考")
+        self.exam_quad_btn.clicked.connect(self._exam_start_quad)
+        row.addWidget(self.exam_quad_btn)
         self.exam_human_btn = QPushButton("人来考")
         self.exam_human_btn.clicked.connect(self._exam_start_human)
         row.addWidget(self.exam_human_btn)
@@ -1509,6 +1513,7 @@ class MainWindow(QMainWindow):
         self._exam_prog = {"done": 0, "total": len(bank)}
         self.exam_model_btn.setEnabled(False)
         self.exam_kernel_btn.setEnabled(False)
+        self.exam_quad_btn.setEnabled(False)
         self.exam_human_btn.setEnabled(False)
         self.exam_paper_combo.setEnabled(False)
         for b in self._exam_option_buttons:
@@ -1548,6 +1553,7 @@ class MainWindow(QMainWindow):
         self._exam_mode = None
         self.exam_model_btn.setEnabled(True)
         self.exam_kernel_btn.setEnabled(True)
+        self.exam_quad_btn.setEnabled(True)
         self.exam_human_btn.setEnabled(True)
         self.exam_paper_combo.setEnabled(True)
         self.exam_progress.setText("")
@@ -1587,6 +1593,7 @@ class MainWindow(QMainWindow):
         self._exam_prog = {"done": 0, "total": len(bank)}
         self.exam_model_btn.setEnabled(False)
         self.exam_kernel_btn.setEnabled(False)
+        self.exam_quad_btn.setEnabled(False)
         self.exam_human_btn.setEnabled(False)
         self.exam_paper_combo.setEnabled(False)
         for b in self._exam_option_buttons:
@@ -1627,6 +1634,7 @@ class MainWindow(QMainWindow):
         self._exam_mode = None
         self.exam_model_btn.setEnabled(True)
         self.exam_kernel_btn.setEnabled(True)
+        self.exam_quad_btn.setEnabled(True)
         self.exam_human_btn.setEnabled(True)
         self.exam_paper_combo.setEnabled(True)
         self.exam_progress.setText("")
@@ -1646,9 +1654,151 @@ class MainWindow(QMainWindow):
         self._log(f"考场——模型+Omega内核 {display}：{ex.score_lines(val)} {extra}")
         self._refresh_exam()
 
-    def _exam_save_record(self, sel, display, result, kernel_guard=False):
+    def _exam_build_game_for(self, sel):
+        """按 (kind, val) 构造独立的 Game 实例，供四方同考并发使用。"""
+        kind, val = sel
+        if kind == "openai":
+            cfg = load_openai_config(self._save_dir())
+            api_key = load_openai_key(self._save_dir())
+            if not api_key:
+                raise RuntimeError("云端 Key 未配置")
+            provider = ocp.OpenAICompatProvider(
+                val, base_url=cfg.get("base_url") or ocp.DEFAULT_BASE_URL,
+                api_key=api_key)
+            return Game(None, data_dir=self.data_dir, provider=provider), provider.display_name
+        if kind == "ollama":
+            provider = op.OllamaProvider(val)
+            return Game(None, data_dir=self.data_dir, provider=provider), provider.display_name
+        g = Game(val, data_dir=self.data_dir)
+        return g, f"{Path(val).name}（{g.step} 步）"
+
+    def _exam_collect_quad_targets(self):
+        """收集四方同考的候选：(slot, title, sel_or_None, use_kernel)。"""
+        cur = self._current_model
+        # 1) 本地 Ollama
+        ollama_name = cur[1] if cur and cur[0] == "ollama" else (
+            next(iter(self.ollama_cards), None) if getattr(self, "ollama_cards", None) else None
+        )
+        ollama_sel = ("ollama", ollama_name) if ollama_name else None
+        # 2) 云端模型
+        cfg = load_openai_config(self._save_dir())
+        has_key = bool(load_openai_key(self._save_dir()))
+        openai_name = cur[1] if cur and cur[0] == "openai" else (cfg.get("model") or "")
+        openai_sel = ("openai", openai_name) if (openai_name and has_key) else None
+        # 3) 我自己的模型 (.npz)
+        npz_path = cur[1] if cur and cur[0] == "npz" else (
+            next(iter(self.model_cards), None) if getattr(self, "model_cards", None) else None
+        )
+        npz_sel = ("npz", npz_path) if npz_path else None
+        # 4) 模型 + Omega 内核（优先 Ollama，其次自带 .npz，再次当前选中）
+        kernel_sel = ollama_sel or npz_sel or cur
+
+        return [
+            ("ollama", "本地 Ollama", ollama_sel, False),
+            ("kernel", "模型 + Omega 内核", kernel_sel, True),
+            ("openai", "云端大模型", openai_sel, False),
+            ("npz", "我自己的模型 (.npz)", npz_sel, False),
+        ]
+
+    def _exam_start_quad(self):
+        """一键四方同考：同时启动本地、内核护栏、云端、自有模型，并发出 4 方成绩。"""
+        if self._exam_busy or self._resident_busy:
+            return
+        bank = self._exam_bank_load()
+        if bank is None:
+            return
+        targets = self._exam_collect_quad_targets()
+        self._exam_busy = True
+        self._exam_mode = "quad"
+        self._exam_quad_prog = {t[0]: f"{t[1]}：排队中" for t in targets}
+        self.exam_model_btn.setEnabled(False)
+        self.exam_kernel_btn.setEnabled(False)
+        self.exam_quad_btn.setEnabled(False)
+        self.exam_human_btn.setEnabled(False)
+        self.exam_paper_combo.setEnabled(False)
+        for b in self._exam_option_buttons:
+            b.setVisible(False)
+        self.exam_result.setText("")
+        self.exam_question.setText("一键四方同考启动中：本地 / 内核 / 云端 / 自有模型并发答题…")
+        box = {}
+        save_dir = self._save_dir()
+
+        def _run_one(slot, title, sel, use_kernel):
+            if sel is None:
+                self._exam_quad_prog[slot] = f"{title}：未配置"
+                return slot, title, sel, use_kernel, "skip", "未检测到可用模型/Key"
+            if use_kernel and not keg.kernel_available():
+                self._exam_quad_prog[slot] = f"{title}：缺少内核包"
+                return slot, title, sel, use_kernel, "err", "未安装 omega-cognitive-kernel"
+            try:
+                g, disp = self._exam_build_game_for(sel)
+                def _on_prog(d, tot):
+                    self._exam_quad_prog[slot] = f"{title}：{d}/{tot}"
+                if use_kernel:
+                    res = keg.run_guarded_paper(
+                        lambda pr, mx, _g=g: _g.generate_clean(pr, mx),
+                        bank,
+                        on_progress=_on_prog,
+                        state_dir=save_dir / "exam_kernel_runtime",
+                    )
+                else:
+                    res = ex.run_paper(
+                        lambda pr, mx, _g=g: _g.generate_clean(pr, mx),
+                        bank,
+                        on_progress=_on_prog,
+                    )
+                self._exam_quad_prog[slot] = f"{title}：完成 {res['correct']}/{res['total']}"
+                return slot, title, sel, use_kernel, "ok", (disp, res)
+            except Exception as e:  # noqa: BLE001 - 单方失败不拖垮其余三方
+                self._exam_quad_prog[slot] = f"{title}：出错"
+                return slot, title, sel, use_kernel, "err", f"{type(e).__name__}：{e}"
+
+        def _run_all():
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [pool.submit(_run_one, *t) for t in targets]
+                box["results"] = [f.result() for f in futs]
+
+        threading.Thread(target=_run_all, daemon=True).start()
+
+        def _poll():
+            status_line = " ｜ ".join(self._exam_quad_prog[t[0]] for t in targets)
+            self.exam_progress.setText(status_line)
+            if "results" not in box:
+                QTimer.singleShot(350, _poll)
+                return
+            self._exam_quad_done(box["results"])
+
+        QTimer.singleShot(350, _poll)
+
+    def _exam_quad_done(self, results):
+        self._exam_busy = False
+        self._exam_mode = None
+        self.exam_model_btn.setEnabled(True)
+        self.exam_kernel_btn.setEnabled(True)
+        self.exam_quad_btn.setEnabled(True)
+        self.exam_human_btn.setEnabled(True)
+        self.exam_paper_combo.setEnabled(True)
+        self.exam_progress.setText("")
+        summary = []
+        self._exam_quad_errors = {}
+        for slot, title, sel, use_kernel, kind, payload in results:
+            if kind == "ok":
+                disp, val = payload
+                self._exam_save_record(sel, disp, val, kernel_guard=use_kernel, slot=slot)
+                summary.append(f"{title} {val['correct']}/{val['total']}")
+            else:
+                self._exam_quad_errors[slot] = payload
+                summary.append(f"{title}（{payload}）")
+        self.exam_result.setText("四方同考完成：" + " ｜ ".join(summary))
+        self.exam_question.setText("四方同考结果已写入下方对照区。")
+        self._log("考场一键四方同考：" + " ｜ ".join(summary))
+        self._refresh_exam()
+
+    def _exam_save_record(self, sel, display, result, kernel_guard=False, slot=None):
         """一张卷子的成绩写进 benchmark_results.json（和自动跑同文件，
         kind 区分：exam 是卷子，auto 是 12 步循环）。"""
+        if slot is None and sel:
+            slot = "kernel" if kernel_guard else sel[0]
         record = {
             "kind": "exam",
             "paper": result.get("paper", self._exam_paper),
@@ -1660,6 +1810,7 @@ class MainWindow(QMainWindow):
             "correct": result["correct"],
             "q": {str(k): v for k, v in result["q"].items()},
             "invalid": result.get("invalid", 0),
+            "slot": slot,
             "kernel_guard": bool(kernel_guard),
             "kernel_stats": result.get("kernel_stats"),
             # 每题明细：事后能查哪题错（旧记录没有这个字段，
@@ -1694,6 +1845,7 @@ class MainWindow(QMainWindow):
         self._exam_results = []
         self.exam_model_btn.setEnabled(False)
         self.exam_kernel_btn.setEnabled(False)
+        self.exam_quad_btn.setEnabled(False)
         self.exam_human_btn.setEnabled(False)
         self.exam_paper_combo.setEnabled(False)
         self.exam_result.setText("")
@@ -1769,6 +1921,7 @@ class MainWindow(QMainWindow):
         self._exam_current = None
         self.exam_model_btn.setEnabled(True)
         self.exam_kernel_btn.setEnabled(True)
+        self.exam_quad_btn.setEnabled(True)
         self.exam_human_btn.setEnabled(True)
         self.exam_paper_combo.setEnabled(True)
         self.exam_progress.setText("")
@@ -1787,12 +1940,22 @@ class MainWindow(QMainWindow):
         runs = bm.exam_runs(
             bm.load_results(self._save_dir() / bm.RESULTS_FILE)["runs"])
         runs = [r for r in runs if r.get("paper") == self._exam_paper]
-        model_runs = [r for r in runs
-                      if r.get("provider") != "human" and not r.get("kernel_guard")]
-        kernel_runs = [r for r in runs
-                       if r.get("provider") != "human" and r.get("kernel_guard")]
         human_runs = [r for r in runs if r.get("provider") == "human"]
-        lines = [f"人机对照（卷子 {self._exam_paper}）："]
+        def _slot_of(r):
+            if r.get("slot"):
+                return r["slot"]
+            if r.get("kernel_guard"):
+                return "kernel"
+            prov = (r.get("provider") or "").lower()
+            if prov in ("ollama", "openai", "npz"):
+                return prov
+            return "npz" if str(r.get("model", "")).endswith(".npz") else "other"
+
+        slot_runs = {}
+        for r in runs:
+            if r.get("provider") != "human":
+                slot_runs[_slot_of(r)] = r
+        lines = [f"四方同考 + 人机对照（卷子 {self._exam_paper}）："]
 
         def _line(label, r):
             # 分项按记录里实际有的题型列；旧记录只有 Q0-Q3，
@@ -1809,22 +1972,26 @@ class MainWindow(QMainWindow):
                 s += f"，变体失效 {r['invalid']} 道"
             return s
 
-        if model_runs:
-            lines.append(_line(f"裸模型 {model_runs[-1].get('model', '?')}",
-                               model_runs[-1]))
-        else:
-            lines.append("  裸模型还没考过这张卷子：点“开始测评（模型）”。")
-        if kernel_runs:
-            kr = kernel_runs[-1]
-            k_line = _line(f"模型 + Omega 内核 {kr.get('model', '?')}", kr)
-            ks = kr.get("kernel_stats") or {}
-            if ks:
-                k_line += (f"｜拦截 {ks.get('intercepted', 0)} 次，"
-                           f"救回 {ks.get('recovered', 0)} 道，"
-                           f"审计 {ks.get('audit_events', 0)} 条")
-            lines.append(k_line)
-        else:
-            lines.append("  模型 + Omega 内核还没考过：点“开始测评（模型 + Omega 内核）”。")
+        errs = getattr(self, "_exam_quad_errors", {}) or {}
+        for slot_key, slot_label in (
+            ("ollama", "本地 Ollama"),
+            ("kernel", "模型 + Omega 内核"),
+            ("openai", "云端大模型"),
+            ("npz", "我自己的模型"),
+        ):
+            r = slot_runs.get(slot_key)
+            if r:
+                s = _line(f"{slot_label} {r.get('model', '?')}", r)
+                ks = r.get("kernel_stats") or {}
+                if slot_key == "kernel" and ks:
+                    s += (f"｜拦截 {ks.get('intercepted', 0)} 次，"
+                          f"救回 {ks.get('recovered', 0)} 道，"
+                          f"审计 {ks.get('audit_events', 0)} 条")
+                lines.append(s)
+            elif slot_key in errs:
+                lines.append(f"  {slot_label}：本次出错（{errs[slot_key]}）")
+            else:
+                lines.append(f"  {slot_label}：还没考过这张卷子。")
         if human_runs:
             lines.append(_line("人", human_runs[-1]))
         else:
