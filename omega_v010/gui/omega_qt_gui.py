@@ -1722,6 +1722,7 @@ class MainWindow(QMainWindow):
         self.exam_question.setText("一键四方同考启动中：本地 / 内核 / 云端 / 自有模型并发答题…")
         box = {}
         save_dir = self._save_dir()
+        ollama_lock = threading.Lock()
 
         def _run_one(slot, title, sel, use_kernel):
             if sel is None:
@@ -1734,19 +1735,25 @@ class MainWindow(QMainWindow):
                 g, disp = self._exam_build_game_for(sel)
                 def _on_prog(d, tot):
                     self._exam_quad_prog[slot] = f"{title}：{d}/{tot}"
-                if use_kernel:
-                    res = keg.run_guarded_paper(
+                def _exec_paper():
+                    if use_kernel:
+                        return keg.run_guarded_paper(
+                            lambda pr, mx, _g=g: _g.generate_clean(pr, mx),
+                            bank,
+                            on_progress=_on_prog,
+                            state_dir=save_dir / "exam_kernel_runtime",
+                        )
+                    return ex.run_paper(
                         lambda pr, mx, _g=g: _g.generate_clean(pr, mx),
                         bank,
                         on_progress=_on_prog,
-                        state_dir=save_dir / "exam_kernel_runtime",
                     )
+                if sel[0] == "ollama":
+                    self._exam_quad_prog[slot] = f"{title}：排队等本地 Ollama"
+                    with ollama_lock:
+                        res = _exec_paper()
                 else:
-                    res = ex.run_paper(
-                        lambda pr, mx, _g=g: _g.generate_clean(pr, mx),
-                        bank,
-                        on_progress=_on_prog,
-                    )
+                    res = _exec_paper()
                 self._exam_quad_prog[slot] = f"{title}：完成 {res['correct']}/{res['total']}"
                 return slot, title, sel, use_kernel, "ok", (disp, res)
             except Exception as e:  # noqa: BLE001 - 单方失败不拖垮其余三方
