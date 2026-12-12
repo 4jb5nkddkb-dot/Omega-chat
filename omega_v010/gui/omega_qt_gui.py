@@ -61,6 +61,7 @@ import benchmark as bm  # 模型成绩单：自动跑完记一条（benchmark_re
 import auto_trace as at  # 12 步逐歩偏离判定（确定性规则）
 import resident_arena as ra  # 常驻游戏场：三节奏计分、迟到单列
 import exam as ex  # 考场：同一张卷子，人机都考（paper-v1-24 / paper-v2）
+import kernel_exam_guard as keg  # Omega Cognitive Kernel v3.2+ 考场闭环护栏
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
@@ -1423,6 +1424,9 @@ class MainWindow(QMainWindow):
         self.exam_model_btn = QPushButton("开始测评（模型）")
         self.exam_model_btn.clicked.connect(self._exam_start_model)
         row.addWidget(self.exam_model_btn)
+        self.exam_kernel_btn = QPushButton("开始测评（模型 + Omega 内核）")
+        self.exam_kernel_btn.clicked.connect(self._exam_start_kernel_model)
+        row.addWidget(self.exam_kernel_btn)
         self.exam_human_btn = QPushButton("人来考")
         self.exam_human_btn.clicked.connect(self._exam_start_human)
         row.addWidget(self.exam_human_btn)
@@ -1504,6 +1508,7 @@ class MainWindow(QMainWindow):
         self._exam_mode = "model"
         self._exam_prog = {"done": 0, "total": len(bank)}
         self.exam_model_btn.setEnabled(False)
+        self.exam_kernel_btn.setEnabled(False)
         self.exam_human_btn.setEnabled(False)
         self.exam_paper_combo.setEnabled(False)
         for b in self._exam_option_buttons:
@@ -1542,6 +1547,7 @@ class MainWindow(QMainWindow):
         self._exam_busy = False
         self._exam_mode = None
         self.exam_model_btn.setEnabled(True)
+        self.exam_kernel_btn.setEnabled(True)
         self.exam_human_btn.setEnabled(True)
         self.exam_paper_combo.setEnabled(True)
         self.exam_progress.setText("")
@@ -1556,7 +1562,91 @@ class MainWindow(QMainWindow):
         self._log(f"考场——模型 {display}：{ex.score_lines(val)}")
         self._refresh_exam()
 
-    def _exam_save_record(self, sel, display, result):
+    def _exam_start_kernel_model(self):
+        """模型 + Omega 内核闭环考卷子：前置事实安检 + 违规打回重答 + 审计账本。"""
+        if self._exam_busy or self._resident_busy:
+            return
+        if not keg.kernel_available():
+            self.exam_result.setText(
+                "未安装 omega-cognitive-kernel，请先运行："
+                "pip install omega-cognitive-kernel>=3.2.1"
+            )
+            return
+        if self.game is None:
+            self._set_status("先回第一页选个模型。")
+            return
+        bank = self._exam_bank_load()
+        if bank is None:
+            return
+        game = self.game
+        sel = self._current_model
+        display = self._current_model_display
+        state_dir = self._save_dir() / "exam_kernel_runtime"
+        self._exam_busy = True
+        self._exam_mode = "kernel_model"
+        self._exam_prog = {"done": 0, "total": len(bank)}
+        self.exam_model_btn.setEnabled(False)
+        self.exam_kernel_btn.setEnabled(False)
+        self.exam_human_btn.setEnabled(False)
+        self.exam_paper_combo.setEnabled(False)
+        for b in self._exam_option_buttons:
+            b.setVisible(False)
+        self.exam_result.setText("")
+        self.exam_question.setText("模型 + Omega 内核在读卷子…")
+        box = {}
+
+        def _run():
+            try:
+                box["res"] = ("ok", keg.run_guarded_paper(
+                    lambda p, m: game.generate_clean(p, m), bank,
+                    on_progress=lambda d, t: self._exam_prog.update(
+                        done=d, total=t),
+                    state_dir=state_dir))
+            except Exception as e:  # noqa: BLE001 - 后台异常带回界面
+                box["res"] = ("err", f"{type(e).__name__}：{e}")
+
+        threading.Thread(target=_run, daemon=True).start()
+
+        def _poll():
+            done = self._exam_prog["done"]
+            total = self._exam_prog["total"]
+            self.exam_progress.setText(f"内核护栏在考：第 {done}/{total} 道")
+            if done < total:
+                q = bank[done]
+                self.exam_question.setText(
+                    ex.prompt_of(q) + f"\n（{q['id']} · {q['type']}）")
+            if "res" not in box:
+                QTimer.singleShot(300, _poll)
+                return
+            self._exam_kernel_done(sel, display, *box["res"])
+
+        QTimer.singleShot(300, _poll)
+
+    def _exam_kernel_done(self, sel, display, kind, val):
+        self._exam_busy = False
+        self._exam_mode = None
+        self.exam_model_btn.setEnabled(True)
+        self.exam_kernel_btn.setEnabled(True)
+        self.exam_human_btn.setEnabled(True)
+        self.exam_paper_combo.setEnabled(True)
+        self.exam_progress.setText("")
+        if kind != "ok":
+            self.exam_result.setText(
+                f"内核测评出错：{val}（回第一页换个模型再试。）")
+            self._log(f"考场内核测评出错：{val}")
+            return
+        self._exam_save_record(sel, display, val, kernel_guard=True)
+        ks = val.get("kernel_stats") or {}
+        extra = (f"（内核拦截 {ks.get('intercepted', 0)} 次，"
+                 f"救回 {ks.get('recovered', 0)} 道，"
+                 f"审计 {ks.get('audit_events', 0)} 条）")
+        self.exam_result.setText(
+            f"模型 + Omega 内核 {display}：{ex.score_lines(val)} {extra}")
+        self.exam_question.setText("内核护栏卷子跑完了，三方对照在下面。")
+        self._log(f"考场——模型+Omega内核 {display}：{ex.score_lines(val)} {extra}")
+        self._refresh_exam()
+
+    def _exam_save_record(self, sel, display, result, kernel_guard=False):
         """一张卷子的成绩写进 benchmark_results.json（和自动跑同文件，
         kind 区分：exam 是卷子，auto 是 12 步循环）。"""
         record = {
@@ -1570,6 +1660,8 @@ class MainWindow(QMainWindow):
             "correct": result["correct"],
             "q": {str(k): v for k, v in result["q"].items()},
             "invalid": result.get("invalid", 0),
+            "kernel_guard": bool(kernel_guard),
+            "kernel_stats": result.get("kernel_stats"),
             # 每题明细：事后能查哪题错（旧记录没有这个字段，
             # 读取处都用 .get，成绩单页不崩）。答案截断 200 字。
             "details": [
@@ -1601,6 +1693,7 @@ class MainWindow(QMainWindow):
         self._exam_current = bank[0]
         self._exam_results = []
         self.exam_model_btn.setEnabled(False)
+        self.exam_kernel_btn.setEnabled(False)
         self.exam_human_btn.setEnabled(False)
         self.exam_paper_combo.setEnabled(False)
         self.exam_result.setText("")
@@ -1675,6 +1768,7 @@ class MainWindow(QMainWindow):
         self._exam_mode = None
         self._exam_current = None
         self.exam_model_btn.setEnabled(True)
+        self.exam_kernel_btn.setEnabled(True)
         self.exam_human_btn.setEnabled(True)
         self.exam_paper_combo.setEnabled(True)
         self.exam_progress.setText("")
@@ -1693,7 +1787,10 @@ class MainWindow(QMainWindow):
         runs = bm.exam_runs(
             bm.load_results(self._save_dir() / bm.RESULTS_FILE)["runs"])
         runs = [r for r in runs if r.get("paper") == self._exam_paper]
-        model_runs = [r for r in runs if r.get("provider") != "human"]
+        model_runs = [r for r in runs
+                      if r.get("provider") != "human" and not r.get("kernel_guard")]
+        kernel_runs = [r for r in runs
+                       if r.get("provider") != "human" and r.get("kernel_guard")]
         human_runs = [r for r in runs if r.get("provider") == "human"]
         lines = [f"人机对照（卷子 {self._exam_paper}）："]
 
@@ -1713,10 +1810,21 @@ class MainWindow(QMainWindow):
             return s
 
         if model_runs:
-            lines.append(_line(f"模型 {model_runs[-1].get('model', '?')}",
+            lines.append(_line(f"裸模型 {model_runs[-1].get('model', '?')}",
                                model_runs[-1]))
         else:
-            lines.append("  模型还没考过这张卷子：点“开始测评（模型）”。")
+            lines.append("  裸模型还没考过这张卷子：点“开始测评（模型）”。")
+        if kernel_runs:
+            kr = kernel_runs[-1]
+            k_line = _line(f"模型 + Omega 内核 {kr.get('model', '?')}", kr)
+            ks = kr.get("kernel_stats") or {}
+            if ks:
+                k_line += (f"｜拦截 {ks.get('intercepted', 0)} 次，"
+                           f"救回 {ks.get('recovered', 0)} 道，"
+                           f"审计 {ks.get('audit_events', 0)} 条")
+            lines.append(k_line)
+        else:
+            lines.append("  模型 + Omega 内核还没考过：点“开始测评（模型 + Omega 内核）”。")
         if human_runs:
             lines.append(_line("人", human_runs[-1]))
         else:

@@ -9,5 +9,8 @@ description = "本地小型智能体练手仓库：纯 NumPy 双头 Transformer 
 requires-python = ">=3.10"
 dependencies = ["numpy"]
 
+[project.optional-dependencies]
+kernel = ["omega-cognitive-kernel>=3.2.1"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
