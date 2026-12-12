@@ -1,6 +1,31 @@
-# Omega-chat（全能线）
+# Omega-chat（全能线 · 本地小模型考场与防呆护栏）
 
-Omega 是能住进小世界的本地小模型——纯 NumPy 双头 Transformer（通才路线，广而不专）当脑子、Rust 认知内核（omega-cognitive-kernel，crates.io v0.5.6）当认知架子、《西游记》小世界当环境；离线运行、不联网、不订阅；Windows 双击即玩；语料为《西游记》《儒林外史》《幼学琼林》（公版）及维基百科简介（CC BY-SA 4.0）。
+Omega 是能住进小世界的本地小模型——纯 NumPy 双头 Transformer（通才路线，广而不专）当脑子、Rust 认知内核（[omega-cognitive-kernel](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel)，PyPI `>=3.2.1`）当认知与防呆护栏、《西游记》小世界当体检考场；离线运行、不联网、不订阅；Windows 双击即玩；语料为《西游记》《儒林外史》《幼学琼林》（公版）及维基百科简介（CC BY-SA 4.0）。
+
+## 考场体检与 Omega 内核 v3.2.1 护栏对照（快速演示）
+
+在本地（普通笔记本 + Ollama `qwen2.5:1.5b` 或其他小模型）即可直观对比**“裸模型”**与**“模型 + Omega 内核”**在幻觉防护、工具调用与多步因果上的差距：
+
+1. **安装内核绑定与运行测试**
+
+   ```bash
+   pip install -U "omega-cognitive-kernel>=3.2.1"
+   python3 tests/exam_v2_test.py
+   python3 tests/kernel_exam_guard_test.py
+   ```
+
+2. **启动界面同卷三方 PK**
+   - 在考场页面选择 `paper-v2`（30 道题：Q0-Q3 基线 + Q4 多步因果 + Q5 工具调用 + Q6 防编，含单字段变体复测）。
+   - 先点 **`开始测评（模型）`** 测裸模型基线；再点 **`开始测评（模型 + Omega 内核）`** 启用 `ClosedLoopSession` 前置事实安检（违规时拦截并闭环重答 1 次，全程写入 `AuditLog`）。
+
+3. **人机对照展示模板**
+
+   ```text
+   人机对照（卷子 paper-v2）：
+     裸模型 Ollama·qwen2.5:1.5b · YYYY-MM-DD HH:MM：总分 9/30，Q0 1/3、Q1 3/3、Q2 3/3、Q3 0/3、Q4 1/6、Q5 1/6、Q6 0/6，变体失效 2 道
+     模型 + Omega 内核 Ollama·qwen2.5:1.5b · YYYY-MM-DD HH:MM：总分 XX/30，...｜拦截 N 次，救回 M 道，审计 K 条
+     人 · YYYY-MM-DD HH:MM：总分 XX/30，...
+   ```
 
 ## 现在的状态（2026-11-12）
 
@@ -22,10 +47,10 @@ Omega 是能住进小世界的本地小模型——纯 NumPy 双头 Transformer�
 - `generalist/`：全能线训练管线——训练器、通用词表（4622）、语料、
   设计稿与盘点、常识域出处。
 - `omega_v010/`：v0.1.0 小世界闭环——Rust 桥接器（内核↔世界）、
-  Python sidecar（世界＋模型）、一键运行脚本、demo 报告。
+  Python sidecar（世界＋模型）、一键运行脚本、demo 报告、考场与内核护栏（`gui/kernel_exam_guard.py`）。
 - `src/omega_chat/`：方法库——dual 模型（NumPy 实现）、治理层
   （ToolGate/MemoryGate）、精简内核、世界状态。
-- `tests/`、`tools/`：治理与世界测试、工具数据生成。
+- `tests/`、`tools/`：治理与世界测试、考场与内核护栏测试、工具数据生成。
 - `data/Xiyouji.txt`：经典域语料（公版）。
 
 ## 混合配比（采样权重）
