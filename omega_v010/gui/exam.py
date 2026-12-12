@@ -303,8 +303,23 @@ def answer_of(question, state_dict=None):
 
 
 def prompt_of(question):
-    """考题提示：状态摘要在前、题目在后（world_prompt 格式）。"""
-    return ws.world_prompt(state_of(question), question["question"])
+    """考题提示：状态摘要在前、题目在后（world_prompt 格式）。
+    若 Q5 目标在远方（当前地点看不见），补一句已知位置线索，避免无解题。"""
+    st = state_of(question)
+    q_text = question["question"]
+    if question.get("type") == "Q5":
+        goal = question.get("goal") or {}
+        kind = goal.get("kind")
+        name = goal.get("name")
+        if kind == "move_to_item" and name in st.item_loc:
+            loc = st.item_loc[name]
+            if loc not in (st.visitor_location, ws.CARRIED):
+                q_text = f"已知{name}在{loc}。{q_text}"
+        elif kind == "move_to_char" and name in st.char_loc:
+            loc = st.char_loc[name]
+            if loc != st.visitor_location:
+                q_text = f"已知{name}在{loc}。{q_text}"
+    return ws.world_prompt(st, q_text)
 
 
 # ---- 判分（纯函数：只认世界事实）-------------------------------------------
