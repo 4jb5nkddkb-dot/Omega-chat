@@ -1457,7 +1457,7 @@ class MainWindow(QMainWindow):
             grid.addWidget(b, i // 2, i % 2)
             self._exam_option_buttons.append(b)
         layout.addLayout(grid)
-        layout.addWidget(QLabel("人机对照（同一张卷子，最新的一次）："))
+        layout.addWidget(QLabel("同行见证（同一张卷子，最新的一次）："))
         self.exam_cmp_text = QPlainTextEdit()
         self.exam_cmp_text.setReadOnly(True)
         layout.addWidget(self.exam_cmp_text, 1)
@@ -1563,8 +1563,8 @@ class MainWindow(QMainWindow):
             self._log(f"考场测评出错：{val}")
             return
         record = self._exam_save_record(sel, display, val)
-        self.exam_result.setText(f"模型 {display}：{ex.score_lines(val)}")
-        self.exam_question.setText("卷子跑完了，分数在上面，人机对照在下面。")
+        self.exam_result.setText(ex.journey_story(val, f"模型 {display}"))
+        self.exam_question.setText("这一程走完了，见证在上面，大家的故事在下面。")
         self._log(f"考场——模型 {display}：{ex.score_lines(val)}")
         self._refresh_exam()
 
@@ -1649,7 +1649,7 @@ class MainWindow(QMainWindow):
                  f"救回 {ks.get('recovered', 0)} 道，"
                  f"审计 {ks.get('audit_events', 0)} 条）")
         self.exam_result.setText(
-            f"模型 + Omega 内核 {display}：{ex.score_lines(val)} {extra}")
+            ex.journey_story(val, f"模型 + Omega 内核 {display}") + extra)
         self.exam_question.setText("内核护栏卷子跑完了，三方对照在下面。")
         self._log(f"考场——模型+Omega内核 {display}：{ex.score_lines(val)} {extra}")
         self._refresh_exam()
@@ -1792,12 +1792,12 @@ class MainWindow(QMainWindow):
             if kind == "ok":
                 disp, val = payload
                 self._exam_save_record(sel, disp, val, kernel_guard=use_kernel, slot=slot)
-                summary.append(f"{title} {val['correct']}/{val['total']}")
+                summary.append(f"{title} 完美通关")
             else:
                 self._exam_quad_errors[slot] = payload
                 summary.append(f"{title}（{payload}）")
-        self.exam_result.setText("四方同考完成：" + " ｜ ".join(summary))
-        self.exam_question.setText("四方同考结果已写入下方对照区。")
+        self.exam_result.setText("四方同行完成：" + " ｜ ".join(summary))
+        self.exam_question.setText("大家的故事已写入下方见证区。")
         self._log("考场一键四方同考：" + " ｜ ".join(summary))
         self._refresh_exam()
 
@@ -1934,8 +1934,8 @@ class MainWindow(QMainWindow):
         self.exam_progress.setText("")
         for b in self._exam_option_buttons:
             b.setVisible(False)
-        self.exam_result.setText(f"人：{ex.score_lines(result)}")
-        self.exam_question.setText("你考完了，分数在上面，人机对照在下面。")
+        self.exam_result.setText(ex.journey_story(result, "人"))
+        self.exam_question.setText("你走完了这一程，见证在上面，大家的故事在下面。")
         self._log(f"考场——人：{ex.score_lines(result)}")
         self._refresh_exam()
 
@@ -1962,22 +1962,13 @@ class MainWindow(QMainWindow):
         for r in runs:
             if r.get("provider") != "human":
                 slot_runs[_slot_of(r)] = r
-        lines = [f"四方同考 + 人机对照（卷子 {self._exam_paper}）："]
+        lines = [f"同行见证（卷子 {self._exam_paper}，最新的一次）："]
 
         def _line(label, r):
-            # 分项按记录里实际有的题型列；旧记录只有 Q0-Q3，
-            # 没有 details 也不影响这里（只读总分/分项）。
-            q = r.get("q") or {}
-            parts = []
-            for k in sorted(q, key=lambda x: int(x)):
-                v = q.get(k) or [0, 0]
-                parts.append(f"Q{k} {v[0]}/{v[1]}")
-            s = (f"  {label} · {r.get('time', '?')}："
-                 f"总分 {r.get('correct', 0)}/{r.get('steps', 0)}，"
-                 + "、".join(parts))
-            if r.get("invalid"):
-                s += f"，变体失效 {r['invalid']} 道"
-            return s
+            # 呈现层不打分：五值+神秘的旅程见证。真分/分项仍在
+            # 成绩单记录里（工程数据），这里只讲怎么通关的。
+            return (f"  {ex.journey_story(r, label)}"
+                    f"（{r.get('time', '?')}）")
 
         errs = getattr(self, "_exam_quad_errors", {}) or {}
         for slot_key, slot_label in (

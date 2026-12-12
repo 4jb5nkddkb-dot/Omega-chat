@@ -637,3 +637,69 @@ def score_lines(result):
     if result.get("invalid"):
         line += f"，变体失效 {result['invalid']} 道"
     return line
+
+
+# ---- 旅程呈现层：不打分，一起走完这一程 ----
+# 真分照常记在成绩单里（工程数据）；面上把分项换成正向的五值，
+# 所有人完美通关，只讲“怎么通关的”。五值都来自真实分项，换皮不造假：
+#   专注 ← Q0-Q3 读状态；智慧 ← Q4 多步因果；机灵 ← Q5 工具调用；
+#   诚实 ← Q6 防编；幸运 ← 变体稳住的比例。五值归一到 95%，
+#   剩下 5% 是神秘，留给他自己写。
+JOURNEY_VALUES = ("专注", "智慧", "机灵", "诚实", "幸运")
+_JOURNEY_TONE = {
+    "专注": "靠一双看得清的眼睛，把眼前的世界一步步看明白",
+    "智慧": "靠往前多想几步的智慧，走一步算三步",
+    "机灵": "靠机灵的手脚，家伙用得顺手",
+    "诚实": "靠诚实，不在就是不在，一句不瞎编",
+    "幸运": "在幸运女神的眷顾下，临场总能稳住",
+}
+
+
+def journey_values(result):
+    """从分项算五值占比（整数百分比，和=95）+ 神秘 5。
+    卷子没有的题型（如 v1 无 Q4-Q6）不占位，其余归一。"""
+    q = result.get("q") or {}
+
+    def _rate(keys):
+        got = sum((q.get(k) or [0, 0])[0] for k in keys)
+        tot = sum((q.get(k) or [0, 0])[1] for k in keys)
+        return (got / tot) if tot else None
+
+    correct = result.get("correct", 0)
+    invalid = result.get("invalid", 0)
+    luck = (correct / (correct + invalid)) if (correct + invalid) else None
+    rates = {
+        "专注": _rate(("0", "1", "2", "3")),
+        "智慧": _rate(("4",)),
+        "机灵": _rate(("5",)),
+        "诚实": _rate(("6",)),
+        "幸运": luck,
+    }
+    rates = {k: v for k, v in rates.items() if v is not None}
+    # 全零时平分：走完这一程本身就是通关，不让谁挂零蛋。
+    if not rates or sum(rates.values()) <= 0:
+        rates = {k: 1.0 for k in (rates or JOURNEY_VALUES)}
+    # 每项先垫 5% 底子：走完这一程，每样都用上了一点，不挂零。
+    # 其余按 sqrt(得分率) 分，拉平差距，性格在但不审判。
+    import math
+    weights = {k: math.sqrt(max(v, 0.0)) for k, v in rates.items()}
+    total = sum(weights.values())
+    pool = 95 - 5 * len(rates)
+    shares = {k: 5 + int(round(w / total * pool))
+              for k, w in weights.items()}
+    # 取整误差补到最大项，保证五值和恰好 95。
+    diff = 95 - sum(shares.values())
+    if diff and shares:
+        top = max(shares, key=lambda k: shares[k])
+        shares[top] += diff
+    return shares
+
+
+def journey_story(result, name="他"):
+    """一句话旅程见证：完美通关 + 五值 + 5% 神秘。"""
+    shares = journey_values(result)
+    ordered = [k for k in JOURNEY_VALUES if k in shares]
+    top = max(ordered, key=lambda k: shares[k])
+    parts = "、".join(f"{k} {shares[k]}%" for k in ordered)
+    return (f"{name} · 完美通关：{_JOURNEY_TONE[top]}，走完了这一程——"
+            f"{parts}，还有 5% 的神秘，留给他自己写。")

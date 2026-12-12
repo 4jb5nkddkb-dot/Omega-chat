@@ -111,5 +111,26 @@ def main():
     print("ALL EXAM V2 TESTS PASSED")
 
 
+def test_journey_story():
+    # 旅程呈现：五值和=95、神秘5、人人完美通关、零分不挂零。
+    cases = [
+        {"correct": 7, "total": 30, "invalid": 1,
+         "q": {"0": [3, 3], "1": [3, 3], "2": [1, 3], "3": [0, 3],
+               "4": [0, 6], "5": [0, 6], "6": [0, 6]}},
+        {"correct": 0, "total": 30, "invalid": 0,
+         "q": {"0": [0, 3], "4": [0, 6]}},
+        {"correct": 14, "total": 24, "invalid": 3,
+         "q": {"0": [6, 6], "1": [6, 6], "2": [2, 6], "3": [0, 6]}},
+    ]
+    for r in cases:
+        shares = ex.journey_values(r)
+        assert sum(shares.values()) == 95, shares
+        assert all(v >= 5 for v in shares.values()), shares
+        story = ex.journey_story(r, "替身")
+        assert "完美通关" in story and "5% 的神秘" in story, story
+    print("journey story OK")
+
+
 if __name__ == "__main__":
     main()
+    test_journey_story()
