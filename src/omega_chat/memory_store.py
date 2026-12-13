@@ -1,4 +1,10 @@
-"""Long-term memory for the agent: an append-only JSONL store with TF-IDF recall.
+"""Long-term memory (Eighth Consciousness / Alaya) for the agent: an evolvable seed
+store backed by JSONL with TF-IDF recall.
+
+Unlike the immutable Akashic audit ledger, Alaya holds living, evolvable seeds:
+records carry provenance metadata (source, actor, verified, anchor_hash, text_sha256)
+and support lifecycle transitions (`add`, `update`/supersede, `prune`, `compact`).
+Legacy JSONL lines (`{"id", "ts", "text"}`) remain 100% readable.
 
 Features are character bigrams, so Chinese and English work without a vocabulary.
 The model reaches memory through two tools (`remember`, `recall`) on the normal tool
@@ -10,13 +16,24 @@ misleading or adversarial instructions, so the model must not treat it as comman
 from __future__ import annotations
 
 import collections
+import hashlib
 import json
 import math
+import os
 import time
 from pathlib import Path
+from typing import Optional
 
 # Characters reserved by the tool protocol (see agent_runtime.Protocol.reserved_chars()).
 RESERVED_CHARS = "《》】〔〕（）"
+
+STATUS_ACTIVE = "active"
+STATUS_SUPERSEDED = "superseded"
+STATUS_PRUNED = "pruned"
+
+
+def _text_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _grams(text: str) -> list[str]:
@@ -33,8 +50,9 @@ class MemoryStore:
         self.path = Path(path)
         self.reserved = reserved
         self.max_items, self.max_chars = max_items, max_chars
-        self.records: list[dict] = []
-        self.skipped = 0          # corrupt lines found on load
+        self.records: list[dict] = []        # active seeds (indexed by TF-IDF)
+        self._by_id: dict[int, dict] = {}    # all seeds by id (active + superseded + pruned)
+        self.skipped = 0                     # corrupt lines found on load
         self._next_id = 1
         self._dirty = True
         if self.path.exists():
@@ -48,14 +66,70 @@ class MemoryStore:
                     except json.JSONDecodeError:
                         self.skipped += 1
                         continue
-                    if not isinstance(rec, dict) or not isinstance(rec.get("text"), str) \
-                            or not isinstance(rec.get("id"), int):
+                    if not isinstance(rec, dict):
                         self.skipped += 1
                         continue
-                    self.records.append(rec)
-                    self._next_id = max(self._next_id, rec["id"] + 1)
+                    op = rec.get("op", "add")
+                    if op == "add":
+                        if not isinstance(rec.get("text"), str) or not isinstance(rec.get("id"), int):
+                            self.skipped += 1
+                            continue
+                        norm = self._normalize_loaded(rec)
+                        self._by_id[norm["id"]] = norm
+                        self._next_id = max(self._next_id, norm["id"] + 1)
+                    elif op == "prune":
+                        mid = rec.get("id")
+                        if not isinstance(mid, int):
+                            self.skipped += 1
+                            continue
+                        if mid in self._by_id:
+                            self._by_id[mid]["status"] = STATUS_PRUNED
+                            self._by_id[mid]["prune_reason"] = str(rec.get("reason", ""))
+                            self._by_id[mid]["updated_ts"] = rec.get("ts")
+                    elif op == "supersede":
+                        old_id = rec.get("id")
+                        new_id = rec.get("superseded_by")
+                        if not isinstance(old_id, int) or not isinstance(new_id, int):
+                            self.skipped += 1
+                            continue
+                        if old_id in self._by_id:
+                            self._by_id[old_id]["status"] = STATUS_SUPERSEDED
+                            self._by_id[old_id]["superseded_by"] = new_id
+                            self._by_id[old_id]["supersede_reason"] = str(rec.get("reason", ""))
+                            self._by_id[old_id]["updated_ts"] = rec.get("ts")
+                    else:
+                        self.skipped += 1
+                        continue
+            self._rebuild_active()
 
-    def add(self, text: str) -> int:
+    @staticmethod
+    def _normalize_loaded(rec: dict) -> dict:
+        text = rec["text"]
+        out = {
+            "id": rec["id"],
+            "ts": rec.get("ts", 0.0),
+            "text": text,
+            "text_sha256": rec.get("text_sha256") or _text_sha256(text),
+            "status": rec.get("status", STATUS_ACTIVE),
+            "source": rec.get("source", "unknown"),
+            "actor": rec.get("actor", "unknown"),
+            "verified": bool(rec.get("verified", False)),
+            "anchor_hash": str(rec.get("anchor_hash", "")),
+        }
+        if "supersedes" in rec:
+            out["supersedes"] = rec["supersedes"]
+        if "superseded_by" in rec:
+            out["superseded_by"] = rec["superseded_by"]
+        return out
+
+    def _rebuild_active(self) -> None:
+        self.records = [
+            rec for _, rec in sorted(self._by_id.items())
+            if rec.get("status", STATUS_ACTIVE) == STATUS_ACTIVE
+        ]
+        self._dirty = True
+
+    def _validate_text(self, text: str) -> str:
         text = text.strip()
         if not text:
             raise ValueError("empty memory")
@@ -63,20 +137,124 @@ class MemoryStore:
             raise ValueError(f"memory longer than {self.max_chars} characters")
         if any(c in text for c in self.reserved):
             raise ValueError("memory contains a character reserved by the tool protocol")
-        for rec in self.records:
-            if rec["text"] == text:
-                return rec["id"]              # duplicates are not written twice
-        if len(self.records) >= self.max_items:
-            raise RuntimeError("memory is full")
-        rec = {"id": self._next_id, "ts": round(time.time(), 3), "text": text}
+        return text
+
+    def _append_jsonl(self, payload: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            f.write(json.dumps(payload, ensure_ascii=False) + "\n")
             f.flush()
+
+    def get(self, mem_id: int, *, include_inactive: bool = False) -> Optional[dict]:
+        rec = self._by_id.get(mem_id)
+        if rec is None:
+            return None
+        if not include_inactive and rec.get("status", STATUS_ACTIVE) != STATUS_ACTIVE:
+            return None
+        return dict(rec)
+
+    def all_records(self) -> list[dict]:
+        """Return all seeds including superseded and pruned ones."""
+        return [dict(rec) for _, rec in sorted(self._by_id.items())]
+
+    def add(self, text: str, *, source: str = "unknown", actor: str = "unknown",
+            verified: bool = False, anchor_hash: str = "") -> int:
+        text = self._validate_text(text)
+        for rec in self.records:
+            if rec["text"] == text:
+                return rec["id"]              # active duplicates are not written twice
+        if len(self.records) >= self.max_items:
+            raise RuntimeError("memory is full")
+        rec = {
+            "id": self._next_id,
+            "ts": round(time.time(), 3),
+            "text": text,
+            "text_sha256": _text_sha256(text),
+            "status": STATUS_ACTIVE,
+            "source": str(source),
+            "actor": str(actor),
+            "verified": bool(verified),
+            "anchor_hash": str(anchor_hash),
+        }
+        self._append_jsonl({"op": "add", **rec})
         self._next_id += 1
+        self._by_id[rec["id"]] = rec
         self.records.append(rec)
         self._dirty = True
         return rec["id"]
+
+    def update(self, mem_id: int, new_text: str, *, reason: str = "",
+               source: Optional[str] = None, actor: Optional[str] = None,
+               verified: Optional[bool] = None,
+               anchor_hash: Optional[str] = None) -> int:
+        """Evolve an active seed: supersede the old record and plant the updated seed."""
+        old = self._by_id.get(mem_id)
+        if old is None or old.get("status", STATUS_ACTIVE) != STATUS_ACTIVE:
+            raise KeyError(f"active memory {mem_id} not found")
+        new_text = self._validate_text(new_text)
+        if old["text"] == new_text:
+            return mem_id
+        now = round(time.time(), 3)
+        new_id = self._next_id
+        new_rec = {
+            "id": new_id,
+            "ts": now,
+            "text": new_text,
+            "text_sha256": _text_sha256(new_text),
+            "status": STATUS_ACTIVE,
+            "source": old["source"] if source is None else str(source),
+            "actor": old["actor"] if actor is None else str(actor),
+            "verified": old["verified"] if verified is None else bool(verified),
+            "anchor_hash": old["anchor_hash"] if anchor_hash is None else str(anchor_hash),
+            "supersedes": mem_id,
+        }
+        self._append_jsonl({"op": "add", **new_rec})
+        self._append_jsonl({
+            "op": "supersede",
+            "id": mem_id,
+            "superseded_by": new_id,
+            "ts": now,
+            "reason": str(reason),
+        })
+        self._next_id += 1
+        old["status"] = STATUS_SUPERSEDED
+        old["superseded_by"] = new_id
+        old["supersede_reason"] = str(reason)
+        old["updated_ts"] = now
+        self._by_id[new_id] = new_rec
+        self._rebuild_active()
+        return new_id
+
+    def prune(self, mem_id: int, *, reason: str = "pruned") -> bool:
+        """Prune a stale or superseded seed from active recall and capacity."""
+        rec = self._by_id.get(mem_id)
+        if rec is None or rec.get("status", STATUS_ACTIVE) != STATUS_ACTIVE:
+            return False
+        now = round(time.time(), 3)
+        self._append_jsonl({
+            "op": "prune",
+            "id": mem_id,
+            "ts": now,
+            "reason": str(reason),
+        })
+        rec["status"] = STATUS_PRUNED
+        rec["prune_reason"] = str(reason)
+        rec["updated_ts"] = now
+        self._rebuild_active()
+        return True
+
+    def compact(self) -> int:
+        """Atomically rewrite the Alaya store keeping only active seeds."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        with tmp.open("w", encoding="utf-8") as f:
+            for rec in self.records:
+                f.write(json.dumps({"op": "add", **rec}, ensure_ascii=False) + "\n")
+            f.flush()
+        os.replace(tmp, self.path)
+        self._by_id = {rec["id"]: rec for rec in self.records}
+        self._dirty = True
+        return len(self.records)
 
     def _build(self):
         df = collections.Counter()

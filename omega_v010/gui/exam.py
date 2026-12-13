@@ -705,35 +705,123 @@ def journey_story(result, name="他"):
             f"{parts}，还有 5% 的神秘，留给他自己写。")
 
 
-# ---- 空白经页：那 5% 的神秘，留一行给走过的人自己写 ----
-# 见证说清了 95%，最后一行空着。谁填的、填了什么，存进存档目录，
-# 下次打开还在——线索不用解释，留白本身就是真的。
+# ---- 阿卡西见证账本与空白经页：那 5% 的神秘，留一行给走过的人自己写 ----
+# 见证说清了 95%，最后一行空着。写入走只追加 SHA-256 哈希链化的
+# witness_ledger.jsonl（兼容读取历史 scripture_page.json）。
 SCRIPTURE_FILE = "scripture_page.json"
 
 
+def paper_anchor_hash(paper_id, bank=None):
+    """立山：为考场卷子计算确定性 SHA-256 锚点指纹。"""
+    import witness_ledger as wl
+    if bank is not None:
+        anchor_obj = {
+            "paper": paper_id,
+            "questions": [
+                {"id": q.get("id"), "type": q.get("type"), "state": q.get("state")}
+                for q in bank
+            ],
+        }
+    else:
+        anchor_obj = {"paper": paper_id}
+    return wl.compute_anchor_hash(anchor_obj)
+
+
+def record_exam_witness(save_dir, record, *, anchor_hash=""):
+    """把考场原始工程成绩密封进阿卡西见证账本（只追加、哈希链可验）。"""
+    import witness_ledger as wl
+    ledger = wl.WitnessLedger(save_dir)
+    actor = f"{record.get('provider', '?')}:{record.get('model', '?')}"
+    payload = {
+        "paper": record.get("paper", PAPER_ID),
+        "provider": record.get("provider", "?"),
+        "model": record.get("model", "?"),
+        "model_name": record.get("model_name", "?"),
+        "slot": record.get("slot"),
+        "steps": record.get("steps", 0),
+        "correct": record.get("correct", 0),
+        "invalid": record.get("invalid", 0),
+        "q": record.get("q") or {},
+        "kernel_guard": bool(record.get("kernel_guard", False)),
+        "kernel_stats": record.get("kernel_stats"),
+        "time": record.get("time", ""),
+    }
+    return ledger.append(
+        "exam_run",
+        actor,
+        payload,
+        anchor_hash=anchor_hash or paper_anchor_hash(payload["paper"]),
+    )
+
+
 def load_scripture(save_dir):
-    """读空白经页上已经写下的话；没有文件/坏文件都返回空表。"""
+    """读空白经页：合并历史 scripture_page.json 与哈希链 witness_ledger.jsonl。"""
     import json
     from pathlib import Path
+    import witness_ledger as wl
+    out = []
+    seen = set()
+    # 1. 兼容旧版 scripture_page.json（只读不覆写）
     try:
-        data = json.loads((Path(save_dir) / SCRIPTURE_FILE)
-                          .read_text(encoding="utf-8"))
-        return [e for e in data if isinstance(e, dict) and e.get("line")]
-    except Exception:  # noqa: BLE001 - 经页读不出来就当还是空白
-        return []
+        legacy = json.loads((Path(save_dir) / SCRIPTURE_FILE)
+                            .read_text(encoding="utf-8"))
+        for e in legacy:
+            if isinstance(e, dict) and e.get("line"):
+                key = (e.get("time", ""), e["line"])
+                if key not in seen:
+                    seen.add(key)
+                    out.append({
+                        "time": e.get("time", "?"),
+                        "line": e["line"],
+                        "actor": e.get("actor", ""),
+                        "paper": e.get("paper", ""),
+                        "anchor_hash": e.get("anchor_hash", ""),
+                        "ref_hash": e.get("ref_hash", ""),
+                        "receipt_hash": e.get("receipt_hash", ""),
+                    })
+    except Exception:  # noqa: BLE001 - 旧文件不存在或损坏时忽略
+        pass
+    # 2. 读取阿卡西见证账本中的经页铭文
+    try:
+        ledger = wl.WitnessLedger(save_dir)
+        for rec in ledger.entries(kind="scripture_inscription"):
+            pl = rec.get("payload") or {}
+            line = pl.get("line")
+            if not line:
+                continue
+            t = pl.get("time") or rec.get("ts", "?")
+            key = (t, line)
+            if key not in seen:
+                seen.add(key)
+                out.append({
+                    "time": t,
+                    "line": line,
+                    "actor": rec.get("actor", ""),
+                    "paper": pl.get("paper", ""),
+                    "anchor_hash": rec.get("anchor_hash", ""),
+                    "ref_hash": rec.get("ref_hash", ""),
+                    "receipt_hash": rec.get("receipt_hash", ""),
+                })
+    except Exception:  # noqa: BLE001 - 账本读不出来就当空白
+        pass
+    return out
 
 
-def append_scripture(save_dir, line, when=None):
-    """往空白经页写一句，返回写完的全部条目。空句不写。"""
-    import json
+def append_scripture(save_dir, line, when=None, *, actor="匿名行者",
+                     paper="", anchor_hash="", ref_hash=""):
+    """往空白经页追加一句（写入只追加 SHA-256 哈希链账本），返回全部条目。"""
     from datetime import datetime
-    from pathlib import Path
+    import witness_ledger as wl
     line = (line or "").strip()
-    entries = load_scripture(save_dir)
     if not line:
-        return entries
-    entries.append({"time": when or datetime.now().strftime("%Y-%m-%d %H:%M"),
-                    "line": line[:200]})
-    (Path(save_dir) / SCRIPTURE_FILE).write_text(
-        json.dumps(entries, ensure_ascii=False, indent=1), encoding="utf-8")
-    return entries
+        return load_scripture(save_dir)
+    stamp = when or datetime.now().strftime("%Y-%m-%d %H:%M")
+    ledger = wl.WitnessLedger(save_dir)
+    ledger.append(
+        "scripture_inscription",
+        actor or "匿名行者",
+        {"time": stamp, "line": line[:200], "paper": str(paper)},
+        anchor_hash=str(anchor_hash),
+        ref_hash=str(ref_hash),
+    )
+    return load_scripture(save_dir)
