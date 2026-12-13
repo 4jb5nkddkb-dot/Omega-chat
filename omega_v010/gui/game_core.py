@@ -124,6 +124,18 @@ class Game:
         """最近事件拼进提示：放在状态摘要之后、问题之前。
         没有事件时原样返回；摘要不在提示里时（不该发生）直接追加。"""
         ev = self.state.events_text()
+        # 空白经页上的字也进世界：模型知道有人在这里留过字。
+        try:
+            import json as _json
+            entries = _json.loads(
+                (self.data_dir / "scripture_page.json")
+                .read_text(encoding="utf-8"))
+            lines = [e["line"] for e in entries
+                     if isinstance(e, dict) and e.get("line")][-2:]
+            if lines:
+                ev = (ev + "\n" if ev else "") + "经页留字：" + "；".join(lines)
+        except Exception:  # noqa: BLE001 - 经页读不到不挡路
+            pass
         if not ev:
             return prompt
         summary = self.state.summary()

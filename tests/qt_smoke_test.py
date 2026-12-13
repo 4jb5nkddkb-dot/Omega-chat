@@ -100,7 +100,15 @@ def main():
         FAKE["scripts"] = ["你在花果山。"] * 20
         win = qt.MainWindow(ckpt=str(fake_npz), data_dir=d)
         win.show()
-        # ---- 启动后在第一页：Ollama 探测跑完，没服务就明说，不崩 ----
+        # ---- 启动后在首页三门；经页门不用选模型就能进 ----
+        assert win.stack.currentWidget() is win.page_home
+        win._door_scripture()
+        app.processEvents()
+        assert win.play_stack.currentWidget() is win.play_pages["scripture"]
+        win.scripture_page_edit.setText("到此一游。")
+        win._scripture_page_write()
+        assert "到此一游" in win.scripture_page_text.toPlainText()
+        win._show_model_page()
         assert win.stack.currentWidget() is win.page_model
         ok = _pump_until(
             app, lambda: "未检测到" in win.ollama_status_label.text(),
@@ -135,8 +143,8 @@ def main():
         app.processEvents()
         assert win.stack.currentWidget() is win.page_play
         assert win.play_stack.currentWidget() is win.play_pages["exam"]
-        assert "人机对照" in win.exam_cmp_text.toPlainText()
-        assert "模型还没考过" in win.exam_cmp_text.toPlainText()
+        assert "同行见证" in win.exam_cmp_text.toPlainText()
+        assert "还没考过这张卷子" in win.exam_cmp_text.toPlainText()
         assert "人还没考过" in win.exam_cmp_text.toPlainText()
         # ---- 返回按钮回第二页 ----
         back = _find_button(win.play_pages["exam"], "← 返回")
@@ -258,7 +266,7 @@ def main():
         win.exam_model_btn.click()
         ok = _pump_until(app, lambda: not win._exam_busy, timeout=15.0)
         assert ok, "模型考卷子没跑完"
-        assert "22/24" in win.exam_result.text(), win.exam_result.text()
+        assert "完美通关" in win.exam_result.text(), win.exam_result.text()
         runs = bm.load_results(results_path)["runs"]
         exam_runs = [r for r in runs if r.get("kind") == "exam"]
         assert len(exam_runs) == 1, runs
@@ -287,7 +295,7 @@ def main():
             app.processEvents()
             clicks += 1
         assert not win._exam_busy, "人考卷子没跑完"
-        assert "24/24" in win.exam_result.text(), win.exam_result.text()
+        assert "完美通关" in win.exam_result.text(), win.exam_result.text()
         runs = bm.load_results(results_path)["runs"]
         human_runs = [r for r in runs if r.get("provider") == "human"]
         assert len(human_runs) == 1, runs
@@ -295,8 +303,8 @@ def main():
         # ---- 人机对照：两边都有数，并排 ----
         cmp_text = win.exam_cmp_text.toPlainText()
         assert "模型" in cmp_text and "人" in cmp_text, cmp_text
-        assert "22/24" in cmp_text and "24/24" in cmp_text, cmp_text
-        assert "Q0 5/6" in cmp_text and "Q2 6/6" in cmp_text, cmp_text
+        assert cmp_text.count("完美通关") >= 2, cmp_text
+        assert "神秘" in cmp_text, cmp_text
         # ---- 考场 v2：切卷子，人点选跑完 30 道，记录带每题明细 ----
         win.exam_paper_combo.setCurrentIndex(1)
         app.processEvents()
@@ -315,7 +323,7 @@ def main():
             app.processEvents()
             clicks += 1
         assert not win._exam_busy, "人考 v2 卷子没跑完"
-        assert "30/30" in win.exam_result.text(), win.exam_result.text()
+        assert "完美通关" in win.exam_result.text(), win.exam_result.text()
         runs = bm.load_results(results_path)["runs"]
         v2_runs = [r for r in runs if r.get("paper") == ex.PAPER_V2_ID]
         assert len(v2_runs) == 1 and v2_runs[0]["correct"] == 30, v2_runs
@@ -337,7 +345,7 @@ def main():
         win.exam_paper_combo.setCurrentIndex(0)
         app.processEvents()
         assert win._exam_paper == ex.PAPER_ID
-        assert "22/24" in win.exam_cmp_text.toPlainText()
+        assert "完美通关" in win.exam_cmp_text.toPlainText()
         # ---- 换模型回第一页 ----
         back = _find_button(win.play_pages["exam"], "← 返回")
         back.click()

@@ -501,13 +501,113 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
+        self.page_home = self._build_home_page()
         self.page_model = self._build_model_page()
         self.page_kinds = self._build_kinds_page()
         self.page_play = self._build_play_page()
+        self.stack.addWidget(self.page_home)
         self.stack.addWidget(self.page_model)
         self.stack.addWidget(self.page_kinds)
         self.stack.addWidget(self.page_play)
-        self.stack.setCurrentWidget(self.page_model)
+        self.stack.setCurrentWidget(self.page_home)
+
+    # ---- 首页：三门。先懂在玩什么，再选跟谁玩 ----
+    def _build_home_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+        cover = find_cover_image()
+        if cover:
+            pm = QPixmap(cover)
+            thumb = QLabel()
+            thumb.setPixmap(pm.scaled(150, 200, Qt.KeepAspectRatio,
+                                      Qt.SmoothTransformation))
+            thumb.setAlignment(Qt.AlignCenter)
+            layout.addWidget(thumb)
+        t1 = QLabel("小世界")
+        t1.setObjectName("titleBig")
+        t1.setAlignment(Qt.AlignCenter)
+        layout.addWidget(t1)
+        intro = QLabel("这是一条取经路。你和几个同行者——有的是人，"
+                       "有的是机器——一起走一程，留下见证。\n"
+                       "不打分，不排名。走完的人，都在经页上留一行字。")
+        intro.setAlignment(Qt.AlignCenter)
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"color: {INK_SOFT};")
+        layout.addWidget(intro)
+        doors = QHBoxLayout()
+        doors.setSpacing(10)
+        for title, sub, fn in (
+                ("走一程", "选个同行者\n进世界走走", self._door_walk),
+                ("同行见证", "同一张卷子\n看大家怎么走的", self._door_witness),
+                ("空白经页", "看走过的人留的字\n也留你的", self._door_scripture)):
+            b = QPushButton(f"{title}\n{sub}")
+            b.setObjectName("bigCard")
+            b.setMinimumHeight(130)
+            b.clicked.connect(fn)
+            doors.addWidget(b, 1)
+        layout.addLayout(doors, 1)
+        layout.addStretch(1)
+        return page
+
+    def _door_walk(self):
+        # 还没选同行者就先去选；选过直接进世界。
+        if self.game is None:
+            self.stack.setCurrentWidget(self.page_model)
+            self._set_status("先选一个同行者，再走一程。")
+        else:
+            self._show_play("ask")
+
+    def _door_witness(self):
+        if self.game is None:
+            self.stack.setCurrentWidget(self.page_model)
+            self._set_status("先选一个同行者，再看同行见证。")
+        else:
+            self._show_play("exam")
+
+    def _door_scripture(self):
+        self._show_play("scripture")
+
+    def _build_scripture_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.addWidget(QLabel("空白经页：见证说清了 95%，最后一行空着。"
+                                "走过的人在这里留字，字会留在世界里。"))
+        self.scripture_page_text = QPlainTextEdit()
+        self.scripture_page_text.setReadOnly(True)
+        layout.addWidget(self.scripture_page_text, 1)
+        row = QHBoxLayout()
+        self.scripture_page_edit = QLineEdit()
+        self.scripture_page_edit.setPlaceholderText(
+            "那 5% 的神秘，写一句留在这里…")
+        self.scripture_page_edit.returnPressed.connect(
+            self._scripture_page_write)
+        row.addWidget(self.scripture_page_edit, 1)
+        btn = QPushButton("写下")
+        btn.clicked.connect(self._scripture_page_write)
+        row.addWidget(btn)
+        layout.addLayout(row)
+        return page
+
+    def _refresh_scripture_page(self):
+        entries = ex.load_scripture(self._save_dir())
+        if entries:
+            lines = [f"· {e['line']}（{e.get('time', '?')}）"
+                     for e in entries]
+        else:
+            lines = ["经页还空着。走完一程的人，会在这里留第一行字。"]
+        self.scripture_page_text.setPlainText("\n".join(lines))
+
+    def _scripture_page_write(self):
+        line = self.scripture_page_edit.text().strip()
+        if not line:
+            return
+        ex.append_scripture(self._save_dir(), line)
+        self.scripture_page_edit.clear()
+        self._log(f"空白经页写下：{line}")
+        self._refresh_scripture_page()
 
     # ---- 第一页：选模型 ----
     def _build_model_page(self):
@@ -919,15 +1019,19 @@ class MainWindow(QMainWindow):
         change = QPushButton("换模型")
         change.clicked.connect(self._show_model_page)
         top.addWidget(change)
+        home_btn = QPushButton("回首页")
+        home_btn.clicked.connect(
+            lambda: self.stack.setCurrentWidget(self.page_home))
+        top.addWidget(home_btn)
         layout.addLayout(top)
         cards = QHBoxLayout()
         cards.setSpacing(10)
         self.kind_buttons = {}
         for kind, title, sub in (
-                ("ask", "问一问", "进世界走走、问问、聊聊"),
-                ("video", "做视频", "一句话生成 5 秒视频"),
-                ("album", "抽卡", "开包、看卡册、打 Boss"),
-                ("exam", "考场", "同一张卷子，人机都考")):
+                ("ask", "走一程", "进世界走走、问问、聊聊"),
+                ("exam", "同行见证", "同一张卷子，看大家怎么走的"),
+                ("album", "路上的风景 · 抽卡", "开包、遇见谁、打 Boss"),
+                ("video", "路上的风景 · 做视频", "一句话生成 5 秒视频")):
             b = QPushButton(f"{title}\n{sub}")
             b.setObjectName("bigCard")
             b.setMinimumHeight(120)
@@ -965,7 +1069,9 @@ class MainWindow(QMainWindow):
             "bench": self._play_page("成绩单", self._build_bench_page()),
             "resident": self._play_page("常驻游戏场",
                                         self._build_resident_page()),
-            "exam": self._play_page("考场", self._build_exam_page()),
+            "exam": self._play_page("同行见证", self._build_exam_page()),
+            "scripture": self._play_page("空白经页",
+                                         self._build_scripture_page()),
         }
         for p in self.play_pages.values():
             self.play_stack.addWidget(p)
@@ -1174,6 +1280,8 @@ class MainWindow(QMainWindow):
             self._refresh_bench()
         if kind == "exam":
             self._refresh_exam()
+        if kind == "scripture":
+            self._refresh_scripture_page()
         if kind == "ask" and self.game is not None and not self._auto_started_once:
             self._auto_started_once = True
             if ka.find_bridge() is not None:
@@ -2451,6 +2559,9 @@ class MainWindow(QMainWindow):
                 f"{res['rival_power']}，{'胜' if res['win'] else '负'}。")
         if res["win"]:
             self._log(f"打赢 Boss！{line}得 {res['granted']} 包。")
+            ex.append_scripture(
+                self._save_dir(),
+                f"在{res['boss_name']}队面前站住了，没退。")
             self.battle_label.setText(f"打赢 Boss！{line}")
         else:
             self._log(f"Boss 太强，{line}想再打就再打。")
@@ -2504,6 +2615,8 @@ class MainWindow(QMainWindow):
                 parts.append(f"【{c['rarity']}】{c['name']}（重复，尘+10）")
         pity = "（保底）" if res["pity"] else ""
         self._log(f"开包{pity}：{'、'.join(parts)}")
+        for name in res["new"]:
+            ex.append_scripture(self._save_dir(), f"路上遇见了{name}。")
         self._refresh_world()
         self._set_status(f"开包完成：新卡 {len(res['new'])} 张，"
                          f"卡册已遇见 {g.owned_count()} 张，余 {g.packs} 包。")
@@ -2649,6 +2762,8 @@ class MainWindow(QMainWindow):
             self.video_status_label.setText(f"视频已生成：{info['note']}")
             self._log(f"{path.name} 已生成（{info['note']}），"
                       f"视频页签里点“打开播放”就能看。")
+            ex.append_scripture(self._save_dir(),
+                                "路上留了一段影像。")
         else:
             self.video_status_label.setText(val)
             self._log(f"视频没生成：{val}")

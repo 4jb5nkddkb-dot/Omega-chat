@@ -675,6 +675,11 @@ def journey_values(result):
         "诚实": _rate(("6",)),
         "幸运": luck,
     }
+    # 内核守卫的功劳融进诚实：被拦下又改对的，是诚实被扶了一把。
+    ks = result.get("kernel_stats") or {}
+    if ks.get("recovered") and rates.get("诚实") is not None:
+        help_rate = ks["recovered"] / max(ks.get("intercepted", 0), 1)
+        rates["诚实"] = min(1.0, rates["诚实"] + 0.3 * help_rate)
     rates = {k: v for k, v in rates.items() if v is not None}
     # 全零时平分：走完这一程本身就是通关，不让谁挂零蛋。
     if not rates or sum(rates.values()) <= 0:
@@ -701,8 +706,11 @@ def journey_story(result, name="他"):
     ordered = [k for k in JOURNEY_VALUES if k in shares]
     top = max(ordered, key=lambda k: shares[k])
     parts = "、".join(f"{k} {shares[k]}%" for k in ordered)
-    return (f"{name} · 完美通关：{_JOURNEY_TONE[top]}，走完了这一程——"
-            f"{parts}，还有 5% 的神秘，留给他自己写。")
+    ks = result.get("kernel_stats") or {}
+    helped = (f"路上被守卫扶了 {ks['recovered']} 把，"
+              if ks.get("recovered") else "")
+    return (f"{name} · 完美通关：{_JOURNEY_TONE[top]}，{helped}"
+            f"走完了这一程——{parts}，还有 5% 的神秘，留给他自己写。")
 
 
 # ---- 阿卡西见证账本与空白经页：那 5% 的神秘，留一行给走过的人自己写 ----
