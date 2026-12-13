@@ -73,7 +73,8 @@ def find_bridge():
     p = os.environ.get(BRIDGE_ENV)
     if p and Path(p).is_file():
         return str(p)
-    for name in ("omega-world-bridge.exe", "omega-world-bridge"):
+    for name in ("omega-world-bridge.exe", "omega-world-bridge",
+                 "omega-world-bridge-linux-x86_64"):
         q = HERE / name
         if q.is_file():
             return str(q)
