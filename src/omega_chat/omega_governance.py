@@ -321,28 +321,95 @@ class ToolGate:
 class MemoryGate:
     def __init__(self, policy: Policy, audit: AuditLog,
                  max_chars: int = DEFAULT_MAX_MEMORY_CHARS,
-                 reserved: str = RESERVED_CHARS_DEFAULT):
+                 reserved: str = RESERVED_CHARS_DEFAULT,
+                 require_verified: bool = False):
         self.policy = policy
         self.audit = audit
         self.max_chars = max_chars
         self.reserved = reserved
+        self.require_verified = require_verified
 
-    def authorize_write(self, text: str, actor: str = "owner") -> Dict[str, Any]:
+    def authorize_write(
+        self,
+        text: str,
+        actor: str = "owner",
+        *,
+        verified: bool = False,
+        require_verified: Optional[bool] = None,
+        anchor_hash: str = "",
+    ) -> Dict[str, Any]:
+        text_hash = sha256_hex(text.strip())
+        base_detail: Dict[str, Any] = {
+            "text_sha256": text_hash,
+            "chars": len(text),
+            "verified": bool(verified),
+        }
+        if anchor_hash:
+            base_detail["anchor_hash"] = str(anchor_hash)
         if self.policy.paused:
-            self.audit.append("memory", actor, "记住", DENY, {"reason": "paused"})
-            return {"decision": DENY, "reason": "paused"}
-        if len(text) > self.max_chars:
             self.audit.append("memory", actor, "记住", DENY,
-                              {"reason": f"longer than {self.max_chars} characters"})
-            return {"decision": DENY, "reason": f"longer than {self.max_chars} characters"}
+                              {**base_detail, "reason": "paused"})
+            return {"decision": DENY, "reason": "paused", "text_sha256": text_hash}
+        if len(text) > self.max_chars:
+            reason = f"longer than {self.max_chars} characters"
+            self.audit.append("memory", actor, "记住", DENY,
+                              {**base_detail, "reason": reason})
+            return {"decision": DENY, "reason": reason, "text_sha256": text_hash}
         bad = sorted({c for c in text if c in self.reserved})
         if bad:
+            reason = f"reserved characters present: {bad}"
             self.audit.append("memory", actor, "记住", DENY,
-                              {"reason": f"reserved characters present: {bad}"})
-            return {"decision": DENY,
-                    "reason": f"reserved characters present: {bad}"}
-        self.audit.append("memory", actor, "记住", ALLOW, {})
-        return {"decision": ALLOW, "reason": "ok"}
+                              {**base_detail, "reason": reason})
+            return {"decision": DENY, "reason": reason, "text_sha256": text_hash}
+        must_verify = self.require_verified if require_verified is None else bool(require_verified)
+        if must_verify and not verified:
+            reason = "unverified memory write"
+            self.audit.append("memory", actor, "记住", DENY,
+                              {**base_detail, "reason": reason})
+            return {"decision": DENY, "reason": reason, "text_sha256": text_hash}
+        self.audit.append("memory", actor, "记住", ALLOW, base_detail)
+        return {"decision": ALLOW, "reason": "ok", "text_sha256": text_hash}
+
+    def record_commit(
+        self,
+        text: str,
+        memory_ref: Any,
+        actor: str = "owner",
+        *,
+        anchor_hash: str = "",
+    ) -> Dict[str, Any]:
+        """在阿卡西审计链中记录第八识实际落盘回执，用于跨层对账。"""
+        text_hash = sha256_hex(text.strip())
+        detail: Dict[str, Any] = {
+            "text_sha256": text_hash,
+            "memory_ref": str(memory_ref),
+        }
+        if anchor_hash:
+            detail["anchor_hash"] = str(anchor_hash)
+        return self.audit.append("memory_commit", actor, "记住", ALLOW, detail)
+
+
+def reconcile_memory_audit(store: Any, audit: AuditLog) -> Tuple[bool, List[str]]:
+    """对账第八识活跃种子与阿卡西审计日志，检出未经授权或被篡改的记忆条目。"""
+    ok, msg = audit.verify_chain()
+    issues: List[str] = []
+    if not ok:
+        issues.append(f"audit chain broken: {msg}")
+    allowed_hashes = {
+        (rec.get("detail") or {}).get("text_sha256")
+        for rec in audit.records
+        if rec.get("kind") in ("memory", "memory_commit") and rec.get("decision") == ALLOW
+    }
+    allowed_hashes.discard(None)
+    for rec in getattr(store, "records", []):
+        text = rec.get("text", "")
+        actual_hash = sha256_hex(text.strip())
+        stored_hash = rec.get("text_sha256")
+        if stored_hash and stored_hash != actual_hash:
+            issues.append(f"memory {rec.get('id')} text_sha256 mismatch")
+        if actual_hash not in allowed_hashes:
+            issues.append(f"memory {rec.get('id')} missing ALLOW audit record")
+    return (len(issues) == 0), issues
 
 
 # ---------------------------------------------------------------------------

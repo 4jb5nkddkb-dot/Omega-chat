@@ -264,18 +264,37 @@ class KernelExamGuard:
         return retry_reply
 
     def summary(self) -> dict[str, Any]:
+        import hashlib
         audit_events = 0
-        if okp is not None and Path(self.state_path).exists():
+        audit_file_sha256 = ""
+        audit_tail_hash = ""
+        state_p = Path(self.state_path)
+        if okp is not None and state_p.exists():
             try:
                 audit_events = int(okp.AuditLog.beside_state(self.state_path).summarize().total_events)
             except Exception:
                 audit_events = self.step_id
+        # 绑定底层内核审计文件指纹，防止事后只剩汇总整数而丢证据链
+        for cand in (state_p.with_suffix(".audit.jsonl"), state_p.parent / "audit.jsonl"):
+            if cand.exists():
+                try:
+                    raw = cand.read_bytes()
+                    audit_file_sha256 = hashlib.sha256(raw).hexdigest()
+                    lines = [ln.strip() for ln in raw.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+                    if lines:
+                        last = json.loads(lines[-1])
+                        audit_tail_hash = str(last.get("hash") or last.get("receipt_hash") or "")
+                except Exception:
+                    pass
+                break
         return {
             "intercepted": self.intercepted,
             "recovered": self.recovered,
             "steps": self.step_id,
             "step_errors": self.step_errors,
             "audit_events": audit_events,
+            "audit_file_sha256": audit_file_sha256,
+            "audit_tail_hash": audit_tail_hash,
             "l1_gate": self.last_gate.get("l1_gate", "?"),
             "keep_steady": bool(self.last_gate.get("keep_steady", False)),
         }

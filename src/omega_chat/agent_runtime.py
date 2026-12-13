@@ -515,6 +515,8 @@ def _run_governed_tool(router: ToolRouter, text: str, governance,
             return ("denied", name, arg, mem["reason"])
     result = tool_gate.execute(token, name, arg, router.tools[name])
     if result["executed"]:
+        if name in MEMORY_WRITE_ACTIONS and memory_gate is not None                 and hasattr(memory_gate, "record_commit"):
+            memory_gate.record_commit(arg, result["result"])
         return ("tool", True, str(result["result"])[:router.max_result_chars])
     err = result["error"] or "denied"
     if err in ("paused", "action not in allowlist", "token required") or err.startswith("token "):

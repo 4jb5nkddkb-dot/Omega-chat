@@ -1284,6 +1284,12 @@ class MainWindow(QMainWindow):
                 self._run_trace)
             record["trace_counts"] = at.trace_counts(self._run_trace)
         bm.append_run(self._save_dir() / bm.RESULTS_FILE, record)
+        try:
+            anchor = ex.paper_anchor_hash(record["paper"], getattr(self, "_exam_bank", None))
+            receipt = ex.record_exam_witness(self._save_dir(), record, anchor_hash=anchor)
+            self._last_exam_receipt_hash = receipt.get("receipt_hash", "")
+        except Exception:  # noqa: BLE001 - 见证账本写失败不崩界面
+            pass
         return record
 
     def _show_scorecard(self, record):
@@ -2013,11 +2019,23 @@ class MainWindow(QMainWindow):
         self.exam_cmp_text.setPlainText("\n".join(lines))
 
     def _scripture_write(self):
-        """往空白经页写一句：存进存档，见证区立刻能看见。"""
+        """往空白经页写一句：写入哈希链见证账本，见证区立刻能看见。"""
         line = self.scripture_edit.text().strip()
         if not line:
             return
-        ex.append_scripture(self._save_dir(), line)
+        actor = "人"
+        if hasattr(self, "game") and hasattr(self.game, "me"):
+            actor = f"{self.game.me.subject}/{self.game.me.persona}"
+        anchor = ex.paper_anchor_hash(self._exam_paper, getattr(self, "_exam_bank", None))
+        ref_hash = getattr(self, "_last_exam_receipt_hash", "")
+        ex.append_scripture(
+            self._save_dir(),
+            line,
+            actor=actor,
+            paper=self._exam_paper,
+            anchor_hash=anchor,
+            ref_hash=ref_hash,
+        )
         self.scripture_edit.clear()
         self._log(f"空白经页写下：{line}")
         self._refresh_exam()
