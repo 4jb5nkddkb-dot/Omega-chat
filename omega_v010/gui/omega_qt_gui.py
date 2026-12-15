@@ -66,7 +66,7 @@ import kernel_exam_guard as keg  # Omega Cognitive Kernel v3.2+ 考场闭环护�
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v13"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v15"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -549,7 +549,7 @@ class MainWindow(QMainWindow):
             doors.addWidget(b, 1)
         layout.addLayout(doors, 1)
         layout.addStretch(1)
-        ver = QLabel(f"小世界 {VERSION} · 这一版：首页三门，经页进世界")
+        ver = QLabel(f"小世界 {VERSION} · 这一版：冬至刻度，12月21日15:50落一行")
         ver.setAlignment(Qt.AlignCenter)
         ver.setStyleSheet(f"color: {INK_SOFT};")
         layout.addWidget(ver)
@@ -596,6 +596,11 @@ class MainWindow(QMainWindow):
         return page
 
     def _refresh_scripture_page(self):
+        try:
+            import solstice_mark as _sm
+            _sm.maybe_inscribe(self._save_dir())
+        except Exception:  # noqa: BLE001
+            pass
         entries = ex.load_scripture(self._save_dir())
         if entries:
             lines = [f"· {e['line']}（{e.get('time', '?')}）"
