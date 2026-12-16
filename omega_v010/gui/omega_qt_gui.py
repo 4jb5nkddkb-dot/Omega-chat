@@ -48,6 +48,7 @@ import agent_runtime as ar
 import world_state as ws  # 先于 world_anchor/world_loop 导入（见 game_core.py
 # 的注释）：那两个模块导入时会把旧镜像插到 sys.path 最前面。
 import kernel_autoplay as ka
+import mainline as ml
 import world_anchor as wa
 import world_loop as wl
 import world_persist as wp
@@ -66,7 +67,7 @@ import kernel_exam_guard as keg  # Omega Cognitive Kernel v3.2+ 考场闭环护�
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v15"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v16"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -529,9 +530,9 @@ class MainWindow(QMainWindow):
         t1.setObjectName("titleBig")
         t1.setAlignment(Qt.AlignCenter)
         layout.addWidget(t1)
-        intro = QLabel("这是一条取经路。你和几个同行者——有的是人，"
-                       "有的是机器——一起走一程，留下见证。\n"
-                       "不打分，不排名。走完的人，都在经页上留一行字。")
+        intro = QLabel("主线：书成紫薇动，律定凤凰训。\n"
+                       "一场游戏一场梦，一场游戏一场人生，谁都能来经历一场。\n"
+                       "青阳、白阳、红阳三纪元，81 关。训模型是第一关，自动跑是第二关。")
         intro.setAlignment(Qt.AlignCenter)
         intro.setWordWrap(True)
         intro.setStyleSheet(f"color: {INK_SOFT};")
@@ -548,8 +549,21 @@ class MainWindow(QMainWindow):
             b.clicked.connect(fn)
             doors.addWidget(b, 1)
         layout.addLayout(doors, 1)
+        self._mainline = None
+        char_row = QHBoxLayout()
+        self.char_label = QLabel("选角色：")
+        char_row.addWidget(self.char_label)
+        for _name in ("菩提老祖", "悟空"):
+            _b = QPushButton(_name)
+            _b.clicked.connect(lambda _c=False, n=_name: self._choose_character(n))
+            char_row.addWidget(_b)
+        _map_btn = QPushButton("81关地图 · 第一关接模型")
+        _map_btn.clicked.connect(lambda: self._show_play("mainline"))
+        char_row.addWidget(_map_btn)
+        char_row.addStretch(1)
+        layout.addLayout(char_row)
         layout.addStretch(1)
-        ver = QLabel(f"小世界 {VERSION} · 这一版：冬至刻度，12月21日15:50落一行")
+        ver = QLabel(f"小世界 {VERSION} · 这一版：主线立名，选角色走81关（带冬至刻度）")
         ver.setAlignment(Qt.AlignCenter)
         ver.setStyleSheet(f"color: {INK_SOFT};")
         layout.addWidget(ver)
@@ -572,6 +586,54 @@ class MainWindow(QMainWindow):
 
     def _door_scripture(self):
         self._show_play("scripture")
+
+
+    def _mainline_state(self):
+        if getattr(self, "_mainline", None) is None:
+            self._mainline = ml.MainlineState(self._save_dir())
+        return self._mainline
+
+    def _choose_character(self, name):
+        st = self._mainline_state()
+        st.choose_character(name)
+        self.char_label.setText(f"你是{name}：")
+        self._set_status(f"你是{name}——{ml.CHARACTERS[name]}。")
+        self._refresh_mainline_page()
+
+    def _build_mainline_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 4, 4, 4)
+        self.mainline_text = QPlainTextEdit()
+        self.mainline_text.setReadOnly(True)
+        layout.addWidget(self.mainline_text, 1)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("第一关接模型（自设，接上点一下记一分）："))
+        for src in ml.LEVEL1_SOURCES:
+            b = QPushButton(src)
+            b.clicked.connect(lambda _c=False, s=src: self._toggle_level1(s))
+            row.addWidget(b)
+        layout.addLayout(row)
+        row2 = QHBoxLayout()
+        for name in ("菩提老祖", "悟空"):
+            b = QPushButton(f"选{name}")
+            b.clicked.connect(lambda _c=False, n=name: self._choose_character(n))
+            row2.addWidget(b)
+        go2 = QPushButton("第二关：自动跑（走一程）")
+        go2.clicked.connect(lambda: self._show_play("ask"))
+        row2.addWidget(go2)
+        layout.addLayout(row2)
+        return page
+
+    def _toggle_level1(self, source):
+        st = self._mainline_state()
+        score = st.toggle_level1(source)
+        self._set_status(f"第一关 {score} 分" + ("，过关，第二关自动跑开着。" if st.level1_passed() else "。"))
+        self._refresh_mainline_page()
+
+    def _refresh_mainline_page(self):
+        if hasattr(self, "mainline_text"):
+            self.mainline_text.setPlainText(ml.map_text(self._mainline_state()))
 
     def _build_scripture_page(self):
         page = QWidget()
@@ -602,12 +664,16 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             pass
         entries = ex.load_scripture(self._save_dir())
+        _st = self._mainline_state()
+        _head = (f"【{ml.era_of(_st.current_level())}纪元 · 第{_st.current_level()}关"
+                 f"「{ml.level_title(_st.current_level())}」"
+                 + (f" · {_st.character}" if _st.character else "") + "】")
         if entries:
             lines = [f"· {e['line']}（{e.get('time', '?')}）"
                      for e in entries]
         else:
             lines = ["经页还空着。走完一程的人，会在这里留第一行字。"]
-        self.scripture_page_text.setPlainText("\n".join(lines))
+        self.scripture_page_text.setPlainText(_head + "\n" + "\n".join(lines))
 
     def _scripture_page_write(self):
         line = self.scripture_page_edit.text().strip()
@@ -1081,6 +1147,8 @@ class MainWindow(QMainWindow):
             "exam": self._play_page("同行见证", self._build_exam_page()),
             "scripture": self._play_page("空白经页",
                                          self._build_scripture_page()),
+            "mainline": self._play_page("书成紫薇动，律定凤凰训",
+                                        self._build_mainline_page()),
         }
         for p in self.play_pages.values():
             self.play_stack.addWidget(p)
@@ -1277,6 +1345,8 @@ class MainWindow(QMainWindow):
         self._current_kind = None
 
     def _show_play(self, kind):
+        if kind == "mainline":
+            self._refresh_mainline_page()
         """进第三页的某一种玩法。问一问第一次进时触发自动玩（静默：
         没桥接器就不跑，不弹框；按钮随时能再跑）。"""
         if self.busy:
@@ -2129,6 +2199,10 @@ class MainWindow(QMainWindow):
         else:
             lines.append("  人还没考过这张卷子：点“人来考”。")
         entries = ex.load_scripture(self._save_dir())
+        _st = self._mainline_state()
+        _head = (f"【{ml.era_of(_st.current_level())}纪元 · 第{_st.current_level()}关"
+                 f"「{ml.level_title(_st.current_level())}」"
+                 + (f" · {_st.character}" if _st.character else "") + "】")
         if entries:
             lines.append("经页留白（走过的人写下的）：")
             for e in entries[-12:]:
