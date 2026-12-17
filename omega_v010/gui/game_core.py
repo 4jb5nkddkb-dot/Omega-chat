@@ -92,6 +92,11 @@ class Game:
         # 与原来一字不差。
         prefix = self.memory.format_examples(state=self.state.summary())
         full = prefix + self._with_events(prompt)
+        if self.provider is None:
+            # 自带模型训练窗 seq=128：提示超窗时昼夜等状态词落在
+            # 训练没见过的位置（2026-12-16 三臂消融实证），截尾
+            # 回窗内。外挂提供方不受此限，原样发送。
+            full = full[-128:]
         self._last_turn = {"prompt": full, "base_prompt": prompt,
                            "memory_examples": self.memory.examples()}
         if self.provider is not None:

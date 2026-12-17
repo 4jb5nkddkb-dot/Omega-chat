@@ -67,7 +67,7 @@ import kernel_exam_guard as keg  # Omega Cognitive Kernel v3.2+ 考场闭环护�
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v16"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v17"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
