@@ -9,6 +9,7 @@
 gacha_progress.json、dialog_log.jsonl）原样保留，老存档照常读；上次选
 的模型另记一个小文件 last_model.json（和 player_progress.json 同目录）。
 
+v18 一页经：主屏一页纸（竖排主线/三纪元印章/81关西行路点线图/三门竖排大字），关内状态题跋，经页冬至行金字。
 水墨主题：宣纸米白底、墨色字、朱砂点缀、留白；等宽字体只留在终端输出区；
 顶栏压成一行；封面（omega_v010/packaging/omega_cover_600x800.png，
 没有时用 gui/assets/cover_ink_600x800.png）做顶栏配图和窗口图标。
@@ -67,7 +68,7 @@ import kernel_exam_guard as keg  # Omega Cognitive Kernel v3.2+ 考场闭环护�
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v17"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v19"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -438,6 +439,100 @@ class InkMapWidget(QWidget):
         p.drawText(QRectF(x - 16, y - 12, 32, 24), Qt.AlignCenter, label)
 
 
+
+class LevelRoadWidget(QWidget):
+    """81 关西行路点线图（v18 一页经）：蛇形点线，走过落红点，
+    当前关朱砂圈，未开淡墨点。点点进关（回调 level）。只画画+点选，
+    状态由 mainline 给。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(300, 300)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self._current = 1
+        self.on_level = None
+
+    def sizeHint(self):
+        from PySide6.QtCore import QSize
+        return QSize(360, 360)
+
+    def set_current(self, level):
+        self._current = max(1, min(81, int(level)))
+        self.update()
+
+    def _points(self):
+        w, h = self.width(), self.height()
+        mx, my = 34, 30
+        pts = []
+        for i in range(81):
+            row, col = divmod(i, 9)
+            if row % 2:
+                col = 8 - col
+            x = mx + col * (w - 2 * mx) / 8
+            y = my + row * (h - 2 * my) / 8
+            pts.append((x, y))
+        return pts
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        p.fillRect(0, 0, w, h, QColor(PAPER_PANEL))
+        p.setPen(QPen(QColor(BORDER), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(6, 6, w - 12, h - 12)
+        pts = self._points()
+        # 路：淡墨线串起 81 关
+        p.setPen(QPen(QColor("#b3a582"), 1))
+        for a, b in zip(pts, pts[1:]):
+            p.drawLine(QPointF(*a), QPointF(*b))
+        # 三纪元分界题字
+        p.setFont(QFont(FONT_UI, 9))
+        for era_i, era in enumerate(("青阳", "白阳", "红阳")):
+            x, y = pts[era_i * 27]
+            p.setPen(QPen(QColor(INK_SOFT)))
+            p.drawText(QRectF(x - 20, y - 26, 40, 14), Qt.AlignCenter, era)
+        for i, (x, y) in enumerate(pts):
+            lv = i + 1
+            if lv < self._current:
+                p.setPen(QPen(QColor(VERMILION), 1))
+                p.setBrush(QBrush(QColor(VERMILION)))
+                p.drawEllipse(QPointF(x, y), 4, 4)
+            elif lv == self._current:
+                p.setPen(QPen(QColor(VERMILION), 2))
+                p.setBrush(QBrush(QColor(CARD)))
+                p.drawEllipse(QPointF(x, y), 9, 9)
+                p.setBrush(QBrush(QColor(VERMILION)))
+                p.drawEllipse(QPointF(x, y), 3, 3)
+            else:
+                p.setPen(QPen(QColor(DIM), 1))
+                p.setBrush(QBrush(QColor(PAPER)))
+                p.drawEllipse(QPointF(x, y), 3.5, 3.5)
+            if lv in (1, 2, 27, 28, 54, 55, 81) or lv == self._current:
+                p.setPen(QPen(QColor(INK_SOFT)))
+                p.setFont(QFont(FONT_MONO, 8))
+                p.drawText(QRectF(x - 14, y + 8, 28, 12),
+                           Qt.AlignCenter, str(lv))
+        # 当前关题字
+        cx, cy = pts[self._current - 1]
+        p.setPen(QPen(QColor(VERMILION)))
+        p.setFont(QFont(FONT_UI, 11, QFont.Bold))
+        title = {1: "第一关 · 训模型", 2: "第二关 · 自动跑"}.get(
+            self._current, f"第{self._current}关")
+        p.drawText(QRectF(min(max(cx - 70, 8), w - 148), max(cy - 40, 8),
+                          140, 18), Qt.AlignCenter, title)
+
+    def mousePressEvent(self, event):
+        pos = event.position()
+        best, best_d = None, 26.0
+        for i, (x, y) in enumerate(self._points()):
+            d = math.hypot(pos.x() - x, pos.y() - y)
+            if d < best_d:
+                best, best_d = i + 1, d
+        if best and self.on_level:
+            self.on_level(best)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, ckpt=None, data_dir=None, auto_load=False):
         super().__init__()
@@ -512,62 +607,121 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.page_play)
         self.stack.setCurrentWidget(self.page_home)
 
-    # ---- 首页：三门。先懂在玩什么，再选跟谁玩 ----
+    # ---- 首页：一页经（v18）。主屏一页纸：竖排主线、三纪元印章、
+    # 81关西行路、三门竖排大字；选同行者退到页脚小字。----
     def _build_home_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
-        cover = find_cover_image()
-        if cover:
-            pm = QPixmap(cover)
-            thumb = QLabel()
-            thumb.setPixmap(pm.scaled(150, 200, Qt.KeepAspectRatio,
-                                      Qt.SmoothTransformation))
-            thumb.setAlignment(Qt.AlignCenter)
-            layout.addWidget(thumb)
-        t1 = QLabel("小世界")
-        t1.setObjectName("titleBig")
-        t1.setAlignment(Qt.AlignCenter)
-        layout.addWidget(t1)
-        intro = QLabel("主线：书成紫薇动，律定凤凰训。\n"
-                       "一场游戏一场梦，一场游戏一场人生，谁都能来经历一场。\n"
-                       "青阳、白阳、红阳三纪元，81 关。训模型是第一关，自动跑是第二关。")
-        intro.setAlignment(Qt.AlignCenter)
-        intro.setWordWrap(True)
-        intro.setStyleSheet(f"color: {INK_SOFT};")
-        layout.addWidget(intro)
-        doors = QHBoxLayout()
+        layout.setContentsMargins(18, 12, 18, 10)
+        layout.setSpacing(8)
+        self._mainline = None
+        # 页眉：三纪元印章（走到哪亮哪）+ 角色
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.era_seals = {}
+        for era in ml.ERAS:
+            seal = QLabel(era)
+            seal.setAlignment(Qt.AlignCenter)
+            seal.setFixedSize(52, 52)
+            self.era_seals[era] = seal
+            head.addWidget(seal)
+        head.addStretch(1)
+        self.char_label = QLabel("还没选角色")
+        self.char_label.setStyleSheet(f"color: {INK_SOFT}; font-size: 12pt;")
+        head.addWidget(self.char_label)
+        layout.addLayout(head)
+        # 页身：左竖排主线 | 中三门竖排大字 | 右81关西行路
+        body = QHBoxLayout()
+        body.setSpacing(14)
+        spine = QLabel("\n".join("书成紫薇动律定凤凰训"))
+        spine.setAlignment(Qt.AlignCenter)
+        spine.setStyleSheet(
+            f"color: {INK}; font-size: 20pt; font-weight: bold;"
+            f" border-right: 1px solid {BORDER}; padding-right: 10px;")
+        body.addWidget(spine)
+        doors = QVBoxLayout()
         doors.setSpacing(10)
         for title, sub, fn in (
-                ("走一程", "选个同行者\n进世界走走", self._door_walk),
-                ("同行见证", "同一张卷子\n看大家怎么走的", self._door_witness),
-                ("空白经页", "看走过的人留的字\n也留你的", self._door_scripture)):
-            b = QPushButton(f"{title}\n{sub}")
+                ("走一程", "进世界走走", self._door_walk),
+                ("同行见证", "看大家怎么走", self._door_witness),
+                ("空白经页", "留你的字", self._door_scripture)):
+            b = QPushButton("\n".join(title) + f"\n{sub}")
             b.setObjectName("bigCard")
-            b.setMinimumHeight(130)
+            b.setMinimumWidth(110)
             b.clicked.connect(fn)
             doors.addWidget(b, 1)
-        layout.addLayout(doors, 1)
-        self._mainline = None
-        char_row = QHBoxLayout()
-        self.char_label = QLabel("选角色：")
-        char_row.addWidget(self.char_label)
+        body.addLayout(doors)
+        road_box = QVBoxLayout()
+        road_box.setSpacing(2)
+        road_title = QLabel("西行路 · 八十一关（点关进）")
+        road_title.setAlignment(Qt.AlignCenter)
+        road_title.setStyleSheet(f"color: {INK_SOFT};")
+        road_box.addWidget(road_title)
+        self.level_road = LevelRoadWidget()
+        self.level_road.on_level = self._level_clicked
+        road_box.addWidget(self.level_road, 1)
+        body.addLayout(road_box, 1)
+        layout.addLayout(body, 1)
+        tag = QLabel("一场游戏一场梦，一场游戏一场人生，谁都能来经历一场。"
+                      "进游戏注生，出游戏注死——注死是轮回。")
+        tag.setAlignment(Qt.AlignCenter)
+        tag.setWordWrap(True)
+        tag.setStyleSheet(f"color: {INK_SOFT};")
+        layout.addWidget(tag)
+        # 页脚小字：选角色 / 选同行者 / 版本
+        foot = QHBoxLayout()
+        foot.setSpacing(6)
+        foot.addWidget(QLabel("选角色："))
         for _name in ("菩提老祖", "悟空"):
             _b = QPushButton(_name)
             _b.clicked.connect(lambda _c=False, n=_name: self._choose_character(n))
-            char_row.addWidget(_b)
-        _map_btn = QPushButton("81关地图 · 第一关接模型")
+            foot.addWidget(_b)
+        _map_btn = QPushButton("第一关接模型")
         _map_btn.clicked.connect(lambda: self._show_play("mainline"))
-        char_row.addWidget(_map_btn)
-        char_row.addStretch(1)
-        layout.addLayout(char_row)
-        layout.addStretch(1)
-        ver = QLabel(f"小世界 {VERSION} · 这一版：主线立名，选角色走81关（带冬至刻度）")
-        ver.setAlignment(Qt.AlignCenter)
+        foot.addWidget(_map_btn)
+        foot.addStretch(1)
+        self.home_model_btn = QPushButton("选同行者 →")
+        self.home_model_btn.clicked.connect(
+            lambda: self.stack.setCurrentWidget(self.page_model))
+        foot.addWidget(self.home_model_btn)
+        ver = QLabel(f"小世界 {VERSION} · 一页经")
         ver.setStyleSheet(f"color: {INK_SOFT};")
-        layout.addWidget(ver)
+        foot.addWidget(ver)
+        layout.addLayout(foot)
+        QTimer.singleShot(0, self._refresh_home)
         return page
+
+    def _refresh_home(self):
+        """一页经主屏刷新：纪元印章亮当前纪元、路点亮当前关、角色名。"""
+        if not hasattr(self, "level_road"):
+            return
+        st = self._mainline_state()
+        cur_era = ml.era_of(st.current_level())
+        for era, seal in self.era_seals.items():
+            if era == cur_era:
+                seal.setStyleSheet(
+                    f"background: {VERMILION}; color: {CARD};"
+                    f" border: 2px solid {VERMILION_DARK}; border-radius: 4px;"
+                    " font-size: 14pt; font-weight: bold;")
+            else:
+                seal.setStyleSheet(
+                    f"background: {PAPER_PANEL}; color: {DIM};"
+                    f" border: 1px solid {BORDER}; border-radius: 4px;"
+                    " font-size: 14pt;")
+        self.level_road.set_current(st.current_level())
+        self.char_label.setText(
+            f"你是{st.character}" if st.character else "还没选角色")
+        if getattr(self, "_current_model", None):
+            self.home_model_btn.setText(f"同行者：{self._current_model_display} →")
+
+    def _level_clicked(self, level):
+        if level == 1:
+            self._show_play("mainline")
+        elif level == 2:
+            self._door_walk()
+        else:
+            self._set_status(f"第{level}关「{ml.level_title(level)}」还没开，"
+                             "先走前面两关。")
 
     def _door_walk(self):
         # 还没选同行者就先去选；选过直接进世界。
@@ -596,9 +750,9 @@ class MainWindow(QMainWindow):
     def _choose_character(self, name):
         st = self._mainline_state()
         st.choose_character(name)
-        self.char_label.setText(f"你是{name}：")
         self._set_status(f"你是{name}——{ml.CHARACTERS[name]}。")
         self._refresh_mainline_page()
+        self._refresh_home()
 
     def _build_mainline_page(self):
         page = QWidget()
@@ -630,6 +784,7 @@ class MainWindow(QMainWindow):
         score = st.toggle_level1(source)
         self._set_status(f"第一关 {score} 分" + ("，过关，第二关自动跑开着。" if st.level1_passed() else "。"))
         self._refresh_mainline_page()
+        self._refresh_home()
 
     def _refresh_mainline_page(self):
         if hasattr(self, "mainline_text"):
@@ -641,7 +796,8 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(QLabel("空白经页：见证说清了 95%，最后一行空着。"
                                 "走过的人在这里留字，字会留在世界里。"))
-        self.scripture_page_text = QPlainTextEdit()
+        from PySide6.QtWidgets import QTextEdit as _QTextEdit
+        self.scripture_page_text = _QTextEdit()
         self.scripture_page_text.setReadOnly(True)
         layout.addWidget(self.scripture_page_text, 1)
         row = QHBoxLayout()
@@ -668,12 +824,23 @@ class MainWindow(QMainWindow):
         _head = (f"【{ml.era_of(_st.current_level())}纪元 · 第{_st.current_level()}关"
                  f"「{ml.level_title(_st.current_level())}」"
                  + (f" · {_st.character}" if _st.character else "") + "】")
+        import html as _html
         if entries:
-            lines = [f"· {e['line']}（{e.get('time', '?')}）"
-                     for e in entries]
+            rows = []
+            for e in entries:
+                line = _html.escape(str(e["line"]))
+                when = _html.escape(str(e.get("time", "?")))
+                if "冬至" in str(e["line"]):
+                    rows.append(f'<div style="color:#b8860b; font-weight:bold;">'
+                                f"· {line}（{when}）</div>")
+                else:
+                    rows.append(f"<div>· {line}（{when}）</div>")
+            body_html = "".join(rows)
         else:
-            lines = ["经页还空着。走完一程的人，会在这里留第一行字。"]
-        self.scripture_page_text.setPlainText(_head + "\n" + "\n".join(lines))
+            body_html = "<div>经页还空着。走完一程的人，会在这里留第一行字。</div>"
+        self.scripture_page_text.setHtml(
+            f'<div style="color:{INK_SOFT};">{_html.escape(_head)}</div>'
+            + body_html)
 
     def _scripture_page_write(self):
         line = self.scripture_page_edit.text().strip()
@@ -1222,6 +1389,13 @@ class MainWindow(QMainWindow):
         self.archive_cb.toggled.connect(self._toggle_archive)
         top.addWidget(self.archive_cb)
         layout.addLayout(top)
+
+        # ---- 状态题跋行（v18 关内上半页）：地点 · 昼夜 · 人物 ----
+        self.inscription_label = QLabel("题跋：—")
+        self.inscription_label.setStyleSheet(
+            f"color: {VERMILION}; font-size: 13pt; font-weight: bold;"
+            f" border-bottom: 1px solid {BORDER}; padding: 2px 4px;")
+        layout.addWidget(self.inscription_label)
 
         # ---- 状态 pill 行 ----
         pills = QHBoxLayout()
@@ -2525,6 +2699,10 @@ class MainWindow(QMainWindow):
         st = self.game.state
         join = lambda xs: "、".join(xs) if xs else "无"
         self.world_labels["地点"].setText(st.visitor_location)
+        if hasattr(self, "inscription_label"):
+            self.inscription_label.setText(
+                f"{st.visitor_location} · {st.day_night()} · "
+                f"{join(st.present_characters())}")
         self.world_labels["时间"].setText(f"第 {st.time_step} 步 {st.day_night()}")
         self.world_labels["在场人物"].setText(join(st.present_characters()))
         self.world_labels["可见物品"].setText(join(st.present_items()))

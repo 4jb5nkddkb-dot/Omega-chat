@@ -1,0 +1,76 @@
+# Cross-platform packaging: Windows / macOS / Ubuntu zips via PyInstaller.
+# Manual trigger or push a v* tag. Model .npz is NOT in git: downloaded
+# from the public Drive v19 pack zip and extracted in CI.
+# macOS build is UNSIGNED (no Apple Developer cert): first launch needs
+# right-click > Open. Artifacts only; nothing is published automatically.
+name: package
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows
+          - os: macos-latest
+            label: macos
+          - os: ubuntu-latest
+            label: ubuntu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        run: pip install pyinstaller numpy gdown pillow PySide6-Essentials
+
+      - name: Build Rust bridge
+        run: cargo build --release --manifest-path omega_v010/Cargo.toml
+        continue-on-error: true
+
+      - name: Download model from Drive v19 pack
+        shell: bash
+        run: |
+          gdown 14hp3g1CnbO0m8AvrepIHTElWcRPi-RfE -O v19.zip
+          python - <<'EOF'
+          import zipfile, pathlib
+          z = zipfile.ZipFile("v19.zip")
+          name = [n for n in z.namelist() if n.endswith("generalist3_s364500.npz")][0]
+          data = z.read(name)
+          pathlib.Path("omega_v010/packaging/generalist3_s364500.npz").write_bytes(data)
+          print(name, len(data))
+          EOF
+
+      - name: PyInstaller onedir
+        env:
+          OMEGA_BUNDLE_MODEL: "1"
+          OMEGA_MODEL_FILE: generalist3_s364500.npz
+        run: pyinstaller omega_v010/packaging/omega_world.spec --distpath dist --workpath build
+
+      - name: README + zip
+        shell: bash
+        run: |
+          cat > dist/OmegaWorld/README.txt <<'EOF'
+          Omega World v19 (model s364500)
+          Run the OmegaWorld executable in this folder.
+          macOS: unsigned build - first launch right-click > Open.
+          EOF
+          python - <<'EOF'
+          import shutil
+          shutil.make_archive("OmegaWorld-v19-${{ matrix.label }}", "zip", "dist", "OmegaWorld")
+          EOF
+          ls -la OmegaWorld-v19-*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OmegaWorld-v19-${{ matrix.label }}
+          path: OmegaWorld-v19-${{ matrix.label }}.zip

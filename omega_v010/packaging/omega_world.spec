@@ -21,7 +21,10 @@ from pathlib import Path
 
 HERE = Path(SPECPATH)
 GUI = HERE.parent / "gui"
-BRIDGE = HERE.parent / "target" / "release" / "omega-world-bridge.exe"
+import sys as _sys
+BRIDGE = HERE.parent / "target" / "release" / (
+    "omega-world-bridge.exe" if _sys.platform.startswith("win")
+    else "omega-world-bridge")
 MODEL = HERE / os.environ.get("OMEGA_MODEL_FILE", "generalist2_s5100.npz")
 BUNDLE_MODEL = os.environ.get("OMEGA_BUNDLE_MODEL") == "1"
 if BUNDLE_MODEL and not MODEL.is_file():
