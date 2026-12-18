@@ -1,6 +1,6 @@
 # Cross-platform packaging: Windows / macOS / Ubuntu zips via PyInstaller.
 # Manual trigger or push a v* tag. Model .npz is NOT in git: downloaded
-# from the public Drive v19 pack zip and extracted in CI.
+# from public Drive (s394500 npz) in CI.
 # macOS build is UNSIGNED (no Apple Developer cert): first launch needs
 # right-click > Open. Artifacts only; nothing is published automatically.
 name: package
@@ -37,40 +37,33 @@ jobs:
         run: cargo build --release --manifest-path omega_v010/Cargo.toml
         continue-on-error: true
 
-      - name: Download model from Drive v19 pack
+      - name: Download model npz from Drive
         shell: bash
         run: |
-          gdown 14hp3g1CnbO0m8AvrepIHTElWcRPi-RfE -O v19.zip
-          python - <<'EOF'
-          import zipfile, pathlib
-          z = zipfile.ZipFile("v19.zip")
-          name = [n for n in z.namelist() if n.endswith("generalist3_s364500.npz")][0]
-          data = z.read(name)
-          pathlib.Path("omega_v010/packaging/generalist3_s364500.npz").write_bytes(data)
-          print(name, len(data))
-          EOF
+          gdown 1Ju7s2e_7VUPcbwrno9b6mEqyex409rWP -O omega_v010/packaging/generalist3_s394500.npz
+          ls -la omega_v010/packaging/generalist3_s394500.npz
 
       - name: PyInstaller onedir
         env:
           OMEGA_BUNDLE_MODEL: "1"
-          OMEGA_MODEL_FILE: generalist3_s364500.npz
+          OMEGA_MODEL_FILE: generalist3_s394500.npz
         run: pyinstaller omega_v010/packaging/omega_world.spec --distpath dist --workpath build
 
       - name: README + zip
         shell: bash
         run: |
           cat > dist/OmegaWorld/README.txt <<'EOF'
-          Omega World v19 (model s364500)
+          Omega World v20 (model s394500)
           Run the OmegaWorld executable in this folder.
           macOS: unsigned build - first launch right-click > Open.
           EOF
           python - <<'EOF'
           import shutil
-          shutil.make_archive("OmegaWorld-v19-${{ matrix.label }}", "zip", "dist", "OmegaWorld")
+          shutil.make_archive("OmegaWorld-v20-${{ matrix.label }}", "zip", "dist", "OmegaWorld")
           EOF
-          ls -la OmegaWorld-v19-*.zip
+          ls -la OmegaWorld-v20-*.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OmegaWorld-v19-${{ matrix.label }}
-          path: OmegaWorld-v19-${{ matrix.label }}.zip
+          name: OmegaWorld-v20-${{ matrix.label }}
+          path: OmegaWorld-v20-${{ matrix.label }}.zip
