@@ -31,7 +31,10 @@ jobs:
           python-version: "3.11"
 
       - name: Install deps
-        run: pip install pyinstaller numpy gdown pillow PySide6-Essentials
+        run: pip install pyinstaller numpy gdown pillow PySide6-Essentials "omega-cognitive-kernel>=3.2.1"
+
+      - name: Verify kernel package imports
+        run: python -c "import omega_cognitive_kernel_python; print('kernel ok')"
 
       - name: Build Rust bridge
         run: cargo build --release --manifest-path omega_v010/Cargo.toml
@@ -49,21 +52,27 @@ jobs:
           OMEGA_MODEL_FILE: generalist3_s394500.npz
         run: pyinstaller omega_v010/packaging/omega_world.spec --distpath dist --workpath build
 
+      - name: Verify kernel bundled in onedir
+        shell: bash
+        run: |
+          find dist/OmegaWorld -iname "*omega_cognitive_kernel*" | tee /tmp/kernel_files.txt
+          test -s /tmp/kernel_files.txt
+
       - name: README + zip
         shell: bash
         run: |
           cat > dist/OmegaWorld/README.txt <<'EOF'
-          Omega World v20 (model s394500)
+          Omega World v21 (model s394500, kernel bundled)
           Run the OmegaWorld executable in this folder.
           macOS: unsigned build - first launch right-click > Open.
           EOF
           python - <<'EOF'
           import shutil
-          shutil.make_archive("OmegaWorld-v20-${{ matrix.label }}", "zip", "dist", "OmegaWorld")
+          shutil.make_archive("OmegaWorld-v21-${{ matrix.label }}", "zip", "dist", "OmegaWorld")
           EOF
-          ls -la OmegaWorld-v20-*.zip
+          ls -la OmegaWorld-v21-*.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OmegaWorld-v20-${{ matrix.label }}
-          path: OmegaWorld-v20-${{ matrix.label }}.zip
+          name: OmegaWorld-v21-${{ matrix.label }}
+          path: OmegaWorld-v21-${{ matrix.label }}.zip

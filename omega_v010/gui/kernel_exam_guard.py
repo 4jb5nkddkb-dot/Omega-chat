@@ -176,7 +176,7 @@ class KernelExamGuard:
     def __init__(self, state_dir: str | Path | None = None, preset: str = "control_plane"):
         if okp is None:
             raise RuntimeError(
-                "未安装 omega-cognitive-kernel，请先执行：pip install omega-cognitive-kernel>=3.2.1"
+                "内核没带上（打包漏了），这一栏先跳过，其他栏照常"
             )
         self._tmp_dir: tempfile.TemporaryDirectory[str] | None = None
         if state_dir is None:

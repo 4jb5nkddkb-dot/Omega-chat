@@ -34,7 +34,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install PyInstaller + numpy + gdown + Pillow + PySide6
-        run: pip install pyinstaller numpy gdown pillow PySide6-Essentials
+        run: pip install pyinstaller numpy gdown pillow PySide6-Essentials "omega-cognitive-kernel>=3.2.1"
 
       - name: Qt smoke test (offscreen, no window needed)
         env:

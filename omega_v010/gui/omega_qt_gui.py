@@ -68,7 +68,7 @@ import kernel_exam_guard as keg  # Omega Cognitive Kernel v3.2+ 考场闭环护�
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v20"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v21"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -1952,8 +1952,8 @@ class MainWindow(QMainWindow):
             return
         if not keg.kernel_available():
             self.exam_result.setText(
-                "未安装 omega-cognitive-kernel，请先运行："
-                "pip install omega-cognitive-kernel>=3.2.1"
+                "这一栏需要 Omega 内核，这包里没带上（打包漏了，"
+                "不是你的问题）。其他栏照常玩，下一版会带上。"
             )
             return
         if self.game is None:
@@ -2108,7 +2108,7 @@ class MainWindow(QMainWindow):
                 return slot, title, sel, use_kernel, "skip", "未检测到可用模型/Key"
             if use_kernel and not keg.kernel_available():
                 self._exam_quad_prog[slot] = f"{title}：缺少内核包"
-                return slot, title, sel, use_kernel, "err", "未安装 omega-cognitive-kernel"
+                return slot, title, sel, use_kernel, "err", "内核没带上（打包漏了），这一栏先跳过"
             try:
                 g, disp = self._exam_build_game_for(sel)
                 def _on_prog(d, tot):

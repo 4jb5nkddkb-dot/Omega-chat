@@ -20,7 +20,7 @@ import urllib.request
 
 OLLAMA_BASE = "http://localhost:11434"
 PROBE_TIMEOUT = 1.5 # 启动探测只等这么久，探不到就当没有，不卡界面
-CHAT_TIMEOUT = 120 # 一轮问答最长等这么久（本地大模型慢慢想也够了）
+CHAT_TIMEOUT = 300 # 一轮问答最长等这么久（v21 放宽：本地模型冷启动/慢想不误杀）
 
 # -- 协议教学（system prompt）：状态格式、四问答法、四个工具，各给短例子 --
 SYSTEM_PROMPT = (
@@ -124,18 +124,34 @@ class OllamaProvider:
             "temperature": 0.0,
             "options": {"num_predict": max(16, int(max_new))},
         }, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            self.base_url + "/api/chat", data=body, method="POST",
-            headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            raise RuntimeError(f"Ollama 返回 {e.code}：{e.reason}")
-        except urllib.error.URLError as e:
-            raise RuntimeError(f"连不上 Ollama（{e.reason}），服务是不是停了")
-        except TimeoutError:
-            raise RuntimeError("Ollama 一轮想得太久，超时了")
+        # v21: 超时/连不上自动重试一次（冷启动加载模型最常见），
+        # HTTP 错误不重试（重试也没用）。两次都失败才 plain 报错。
+        data = None
+        last_err = None
+        for _attempt in range(2):
+            req = urllib.request.Request(
+                self.base_url + "/api/chat", data=body, method="POST",
+                headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as e:
+                raise RuntimeError(f"Ollama 返回 {e.code}：{e.reason}")
+            except TimeoutError:
+                last_err = RuntimeError(
+                    "Ollama 想得太久，超时了（已自动重试一次）。"
+                    "本地模型可能还在加载，稍后再试这一栏。")
+            except urllib.error.URLError as e:
+                if isinstance(getattr(e, "reason", None), TimeoutError):
+                    last_err = RuntimeError(
+                        "Ollama 想得太久，超时了（已自动重试一次）。"
+                        "本地模型可能还在加载，稍后再试这一栏。")
+                else:
+                    last_err = RuntimeError(
+                        f"连不上 Ollama（{e.reason}），服务是不是停了")
+        if data is None:
+            raise last_err
         msg = data.get("message") if isinstance(data, dict) else None
         text = msg.get("content") if isinstance(msg, dict) else ""
         if not isinstance(text, str) or not text.strip():

@@ -63,6 +63,11 @@ if TRACK.is_dir():
 if FFMPEG_NOTICE.is_file():
     datas.append((str(FFMPEG_NOTICE), "."))
 binaries = []
+try:
+    from PyInstaller.utils.hooks import collect_dynamic_libs
+    binaries += collect_dynamic_libs("omega_cognitive_kernel_python")
+except Exception:
+    pass  # source tree without kernel installed: guard degrades gracefully
 if BRIDGE.is_file():
     binaries.append((str(BRIDGE), "."))
 if FFMPEG.is_file():
@@ -79,8 +84,14 @@ a = Analysis(
     # list it explicitly so the frozen bundle always carries it.
     # PySide6 is picked up by PyInstaller's own hook (Qt plugins incl.);
     # CI installs PySide6-Essentials before this step.
+    # omega_cognitive_kernel_python is a native (Rust) extension imported
+    # via try/except in kernel_exam_guard; PyInstaller misses try-imports,
+    # so list it (and its native submodule) explicitly. v21: kernel ships
+    # inside the bundle; players must not need pip.
     hiddenimports=["PIL", "PIL.Image", "PIL.ImageDraw", "PIL.ImageFont",
-                   "PIL.ImageEnhance"],
+                   "PIL.ImageEnhance",
+                   "omega_cognitive_kernel_python",
+                   "omega_cognitive_kernel_python.omega_cognitive_kernel_python"],
     hookspath=[],
     runtime_hooks=[],
     excludes=[],
