@@ -40,7 +40,9 @@ def level_title(level: int) -> str:
         return "训模型"
     if level == 2:
         return "自动跑"
-    return "待开"
+    return {3: "初入花果山", 4: "拾取行囊", 5: "同行见证",
+            6: "三节奏", 7: "路上遇见", 8: "Boss初战",
+            9: "经页留字"}.get(level, "待开")
 
 class MainlineState:
     def __init__(self, save_dir=None):

@@ -7,10 +7,15 @@
 直接测它们；界面只负责显示和点按。
 """
 import json
-import tkinter as tk
 from datetime import datetime
 from pathlib import Path
-from tkinter import messagebox
+
+try:  # v22: tkinter 只给独立查看器用；打包版没带也不许拖垮纯函数
+    import tkinter as tk
+    from tkinter import messagebox
+except Exception:  # noqa: BLE001
+    tk = None
+    messagebox = None
 
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / "lessons.json"
@@ -65,7 +70,7 @@ def unmark(data, lesson_id):
     return data
 
 
-class App(tk.Tk):
+class App(tk.Tk if tk is not None else object):
     def __init__(self, manifest_path=MANIFEST, progress_path=PROGRESS):
         super().__init__()
         self.title("学习轨道 · 用 AI 做产品")
@@ -162,6 +167,8 @@ class App(tk.Tk):
 
 
 def main():
+    if tk is None:
+        raise SystemExit("tkinter 不可用：请在游戏里打开课程页。")
     app = App()
     app.mainloop()
 

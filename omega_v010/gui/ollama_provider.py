@@ -72,6 +72,15 @@ def format_size(size_bytes):
     return ""
 
 
+_NON_CHAT = ("embed", "rerank", "whisper", "tts", "dall-e",
+             "moderation", "clip", "bge-", "e5-", "gte-")
+
+def _is_chat_model(name):
+    """v22: 向量/语音等非聊天模型不进列表，自动识别不会误选 embed。"""
+    n = str(name or "").lower()
+    return bool(n) and not any(k in n for k in _NON_CHAT)
+
+
 def probe(base_url=OLLAMA_BASE, timeout=PROBE_TIMEOUT):
     """探一下本地 Ollama 在不在：GET /api/tags。
 
@@ -90,7 +99,8 @@ def probe(base_url=OLLAMA_BASE, timeout=PROBE_TIMEOUT):
     out = []
     for m in models:
         if isinstance(m, dict) and m.get("name"):
-            out.append({"name": m["name"], "size": m.get("size", 0)})
+            if _is_chat_model(m["name"]):
+                out.append({"name": m["name"], "size": m.get("size", 0)})
     out.sort(key=lambda e: e["name"])
     return out
 

@@ -58,6 +58,15 @@ def _is_timeout(exc):
     return isinstance(reason, TimeoutError)
 
 
+_NON_CHAT = ("embed", "rerank", "whisper", "tts", "dall-e",
+             "moderation", "clip", "bge-", "e5-", "gte-")
+
+def _is_chat_model(name):
+    """v22: 向量/语音等非聊天模型不进列表，自动识别不会误选 embed。"""
+    n = str(name or "").lower()
+    return bool(n) and not any(k in n for k in _NON_CHAT)
+
+
 def probe_reason(base_url=DEFAULT_BASE_URL, api_key=None,
                  timeout=PROBE_TIMEOUT):
     """探一下云端服务在不在、Key 对不对：GET {base}/models。
@@ -91,7 +100,8 @@ def probe_reason(base_url=DEFAULT_BASE_URL, api_key=None,
     out = []
     for m in items:
         if isinstance(m, dict) and m.get("id"):
-            out.append({"name": m["id"]})
+            if _is_chat_model(m["id"]):
+                out.append({"name": m["id"]})
     out.sort(key=lambda e: e["name"])
     return out, None
 

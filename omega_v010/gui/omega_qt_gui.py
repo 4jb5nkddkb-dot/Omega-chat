@@ -40,7 +40,7 @@ from PySide6.QtGui import (QAction, QBrush, QColor, QFont, QIcon, QPainter,
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
                                QFileDialog, QFrame, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QMainWindow, QMessageBox, QPlainTextEdit,
+                               QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
                                QPushButton, QScrollArea, QSizePolicy,
                                QStackedWidget, QStatusBar, QVBoxLayout,
                                QWidget)
@@ -65,10 +65,11 @@ import auto_trace as at  # 12 步逐歩偏离判定（确定性规则）
 import resident_arena as ra  # 常驻游戏场：三节奏计分、迟到单列
 import exam as ex  # 考场：同一张卷子，人机都考（paper-v1-24 / paper-v2）
 import kernel_exam_guard as keg  # Omega Cognitive Kernel v3.2+ 考场闭环护栏
+import v22 as v22mod  # v22 整改：双语/人话错误/3-9关/尘经济/分享卡
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v21"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v22"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -132,7 +133,7 @@ QPushButton#backBtn {{ background: {PAPER}; color: {INK_SOFT};
     border: 1px solid {BORDER}; border-radius: 3px; padding: 5px 12px; }}
 QPushButton#backBtn:hover {{ color: {VERMILION};
     border-color: {VERMILION}; }}
-QPlainTextEdit, QListWidget {{ background: {PAPER_PANEL}; color: {INK};
+QPlainTextEdit, QListWidget, QProgressBar {{ background: {PAPER_PANEL}; color: {INK};
     border: 1px solid {BORDER}; selection-background-color: #e8dcc4; }}
 QScrollArea {{ border: none; background: {PAPER}; }}
 QStatusBar {{ background: {PAPER_PANEL}; color: {INK_SOFT}; }}
@@ -582,11 +583,87 @@ class MainWindow(QMainWindow):
         self._exam_variant = False
         self._exam_results = []
         self._exam_prog = {"done": 0, "total": 0}
+        self._v22 = None
+        self._last_witness = None  # (name, values) 分享卡用
+        self._i18n = []  # (widget, key) 双语刷新
         self._build()
         self.setStatusBar(QStatusBar(self))
         self.statusBar().showMessage("正在准备…")
         self._set_enabled(False)
         QTimer.singleShot(200, lambda: self._startup(ckpt))
+
+
+    # ---- v22 整改 helpers ----
+    def _v22_state(self):
+        if self._v22 is None:
+            self._v22 = v22mod.V22State(self._save_dir())
+        return self._v22
+
+    def _lang(self):
+        return self._v22_state().lang
+
+    def _t(self, key):
+        return v22mod.tr(self._lang(), key)
+
+    def _reg_i18n(self, widget, key):
+        self._i18n.append((widget, key))
+        widget.setText(self._t(key))
+        return widget
+
+    def _apply_lang(self):
+        for w, key in self._i18n:
+            try:
+                w.setText(self._t(key))
+            except Exception:
+                pass
+        self._refresh_home()
+        self._refresh_onboard()
+        if hasattr(self, "lang_btn"):
+            self.lang_btn.setText("EN" if self._lang() == "zh" else "中文")
+
+    def _toggle_lang(self):
+        st = self._v22_state()
+        st.set_lang("en" if st.lang == "zh" else "zh")
+        self._apply_lang()
+        self._set_status("Language: English" if st.lang == "en" else "语言：中文")
+
+    def _human(self, msg):
+        return v22mod.humanize_error(msg, self._lang())
+
+    def _stats(self):
+        """3-9关计数：复用现有系统存档，规则代码定。"""
+        runs = []
+        try:
+            runs = bm.load_results(self._save_dir() / bm.RESULTS_FILE)["runs"]
+        except Exception:
+            pass
+        resident_done = 0
+        for r in runs:
+            if r.get("kind") == "resident":
+                resident_done += sum(
+                    1 for v in (r.get("results") or {}).values()
+                    if v.get("completed"))
+        g = self.game.gacha if self.game else None
+        prog = self.game.progress if self.game else None
+        return {
+            "visited": (len(prog.visited) + 7 * prog.pilgrimages) if prog else 0,
+            "collected": len(prog.collected) if prog else 0,
+            "exam_runs": len([r for r in runs if r.get("kind") == "exam"]),
+            "resident_done": resident_done,
+            "owned": g.owned_count() if g else 0,
+            "boss_wins": g.boss_wins if g else 0,
+            "scripture": len(ex.load_scripture(self._save_dir())),
+        }
+
+    def _award(self, award_id, dust=0, keys=0, note=""):
+        g = self.game.gacha if self.game else None
+        got = self._v22_state().award(award_id, g, dust=dust, keys=keys)
+        if got or keys:
+            self._log(f"得尘 +{got}" + (f"，钥匙 +{keys}" if keys else "")
+                      + (f"（{note}）" if note else "")
+                      + "。尘可在卡册换包。")
+            self._refresh_world()
+        return got
 
     # ---- 界面搭建：三页流程（选模型 -> 游戏种类 -> 玩法）----
     def _build(self):
@@ -630,6 +707,24 @@ class MainWindow(QMainWindow):
         self.char_label.setStyleSheet(f"color: {INK_SOFT}; font-size: 12pt;")
         head.addWidget(self.char_label)
         layout.addLayout(head)
+        # v22 P0 新手引导三步 + P3 语言切换（一页一主行动：当前步高亮）
+        onboard = QHBoxLayout()
+        self.onboard_label = QLabel("")
+        self.onboard_label.setStyleSheet(f"color: {INK_SOFT}; font-weight: bold;")
+        self.onboard_label.setMinimumWidth(90)
+        onboard.addWidget(self.onboard_label)
+        self.onboard_btns = []
+        for _i, _key in enumerate(("onboard1", "onboard2", "onboard3")):
+            _b = QPushButton()
+            _b.clicked.connect(lambda _c=False, i=_i: self._onboard_go(i))
+            self._reg_i18n(_b, _key)
+            onboard.addWidget(_b)
+            self.onboard_btns.append(_b)
+        onboard.addStretch(1)
+        self.lang_btn = QPushButton("EN")
+        self.lang_btn.clicked.connect(self._toggle_lang)
+        onboard.addWidget(self.lang_btn)
+        layout.addLayout(onboard)
         # 页身：左竖排主线 | 中三门竖排大字 | 右81关西行路
         body = QHBoxLayout()
         body.setSpacing(14)
@@ -641,19 +736,22 @@ class MainWindow(QMainWindow):
         body.addWidget(spine)
         doors = QVBoxLayout()
         doors.setSpacing(10)
+        self.door_btns = []
         for title, sub, fn in (
-                ("走一程", "进世界走走", self._door_walk),
-                ("同行见证", "看大家怎么走", self._door_witness),
-                ("空白经页", "留你的字", self._door_scripture)):
-            b = QPushButton("\n".join(title) + f"\n{sub}")
+                ("walk", "walk_sub", self._door_walk),
+                ("witness", "witness_sub", self._door_witness),
+                ("scripture", "scripture_sub", self._door_scripture)):
+            b = QPushButton()
+            self.door_btns.append((b, title, sub))
             b.setObjectName("bigCard")
             b.setMinimumWidth(110)
             b.clicked.connect(fn)
             doors.addWidget(b, 1)
+        self._refresh_doors()
         body.addLayout(doors)
         road_box = QVBoxLayout()
         road_box.setSpacing(2)
-        road_title = QLabel("西行路 · 八十一关（点关进）")
+        road_title = self._reg_i18n(QLabel(), "road")
         road_title.setAlignment(Qt.AlignCenter)
         road_title.setStyleSheet(f"color: {INK_SOFT};")
         road_box.addWidget(road_title)
@@ -662,8 +760,7 @@ class MainWindow(QMainWindow):
         road_box.addWidget(self.level_road, 1)
         body.addLayout(road_box, 1)
         layout.addLayout(body, 1)
-        tag = QLabel("一场游戏一场梦，一场游戏一场人生，谁都能来经历一场。"
-                      "进游戏注生，出游戏注死——注死是轮回。")
+        tag = self._reg_i18n(QLabel(), "tagline")
         tag.setAlignment(Qt.AlignCenter)
         tag.setWordWrap(True)
         tag.setStyleSheet(f"color: {INK_SOFT};")
@@ -671,16 +768,16 @@ class MainWindow(QMainWindow):
         # 页脚小字：选角色 / 选同行者 / 版本
         foot = QHBoxLayout()
         foot.setSpacing(6)
-        foot.addWidget(QLabel("选角色："))
+        foot.addWidget(self._reg_i18n(QLabel(), "choose_char"))
         for _name in ("菩提老祖", "悟空"):
             _b = QPushButton(_name)
             _b.clicked.connect(lambda _c=False, n=_name: self._choose_character(n))
             foot.addWidget(_b)
-        _map_btn = QPushButton("第一关接模型")
+        _map_btn = self._reg_i18n(QPushButton(), "level1")
         _map_btn.clicked.connect(lambda: self._show_play("mainline"))
         foot.addWidget(_map_btn)
         foot.addStretch(1)
-        self.home_model_btn = QPushButton("选同行者 →")
+        self.home_model_btn = self._reg_i18n(QPushButton(), "choose_companion")
         self.home_model_btn.clicked.connect(
             lambda: self.stack.setCurrentWidget(self.page_model))
         foot.addWidget(self.home_model_btn)
@@ -690,6 +787,38 @@ class MainWindow(QMainWindow):
         layout.addLayout(foot)
         QTimer.singleShot(0, self._refresh_home)
         return page
+
+    def _refresh_doors(self):
+        for b, title, sub in getattr(self, "door_btns", []):
+            t = self._t(title)
+            b.setText("\n".join(t) + f"\n{self._t(sub)}"
+                      if self._lang() == "zh" else f"{t}\n{self._t(sub)}")
+
+    def _refresh_onboard(self):
+        if not hasattr(self, "onboard_btns"):
+            return
+        st = self._mainline_state()
+        v = self._v22_state()
+        if st.character:
+            v.advance_onboard(1)
+        if self.game is not None:
+            v.advance_onboard(2)
+        self.onboard_label.setText(self._t("onboard_title"))
+        for i, b in enumerate(self.onboard_btns):
+            b.setProperty("current", i == v.onboard_step)
+            b.setEnabled(v.onboard_step < 3)
+            b.style().unpolish(b); b.style().polish(b)
+        if v.onboard_step >= 3:
+            self.onboard_label.setText(self._t("onboard_done"))
+
+    def _onboard_go(self, step):
+        if step == 0:
+            self._set_status("在页脚选菩提老祖或悟空。" if self._lang()=="zh"
+                             else "Pick a character in the footer.")
+        elif step == 1:
+            self.stack.setCurrentWidget(self.page_model)
+        else:
+            self._door_walk()
 
     def _refresh_home(self):
         """一页经主屏刷新：纪元印章亮当前纪元、路点亮当前关、角色名。"""
@@ -713,15 +842,20 @@ class MainWindow(QMainWindow):
             f"你是{st.character}" if st.character else "还没选角色")
         if getattr(self, "_current_model", None):
             self.home_model_btn.setText(f"同行者：{self._current_model_display} →")
+        self._refresh_doors()
+        self._refresh_onboard()
 
     def _level_clicked(self, level):
         if level == 1:
             self._show_play("mainline")
         elif level == 2:
             self._door_walk()
+        elif level in v22mod.LEVELS_3_9:
+            self._show_play("mainline")
+            spec = v22mod.LEVELS_3_9[level]
+            self._set_status(f"第{level}关「{spec['title']}」：{spec['goal']}")
         else:
-            self._set_status(f"第{level}关「{ml.level_title(level)}」还没开，"
-                             "先走前面两关。")
+            self._set_status(f"第{level}关还没开，先走前面的关。")
 
     def _door_walk(self):
         # 还没选同行者就先去选；选过直接进世界。
@@ -750,6 +884,7 @@ class MainWindow(QMainWindow):
     def _choose_character(self, name):
         st = self._mainline_state()
         st.choose_character(name)
+        self._v22_state().advance_onboard(1)
         self._set_status(f"你是{name}——{ml.CHARACTERS[name]}。")
         self._refresh_mainline_page()
         self._refresh_home()
@@ -777,7 +912,38 @@ class MainWindow(QMainWindow):
         go2.clicked.connect(lambda: self._show_play("ask"))
         row2.addWidget(go2)
         layout.addLayout(row2)
+        # v22 P2：第3-9关目标/进度/领取（复用现有系统，尘经济串联）
+        self.level_rows = {}
+        for lv in sorted(v22mod.LEVELS_3_9):
+            spec = v22mod.LEVELS_3_9[lv]
+            r = QHBoxLayout()
+            lab = QLabel("")
+            lab.setWordWrap(True)
+            r.addWidget(lab, 1)
+            go = QPushButton(self._t("go_do"))
+            go.clicked.connect(lambda _c=False, k=spec["go"]: self._show_play(k))
+            r.addWidget(go)
+            claim = QPushButton(self._t("claim"))
+            claim.clicked.connect(lambda _c=False, l=lv: self._claim_level(l))
+            r.addWidget(claim)
+            layout.addLayout(r)
+            self.level_rows[lv] = (lab, claim)
+        self.econ_label = QLabel("")
+        self.econ_label.setWordWrap(True)
+        layout.addWidget(self.econ_label)
         return page
+
+    def _claim_level(self, level):
+        g = self.game.gacha if self.game else None
+        ok, dust, keys = self._v22_state().claim_level(level, self._stats(), g)
+        if ok:
+            self._log(f"第{level}关过关：得尘 +{dust}"
+                      + (f"，钥匙 +{keys}" if keys else "") + "。")
+            self._refresh_world()
+        else:
+            self._set_status("还没达标，或已经领过了。")
+        self._refresh_mainline_page()
+        self._refresh_home()
 
     def _toggle_level1(self, source):
         st = self._mainline_state()
@@ -789,6 +955,22 @@ class MainWindow(QMainWindow):
     def _refresh_mainline_page(self):
         if hasattr(self, "mainline_text"):
             self.mainline_text.setPlainText(ml.map_text(self._mainline_state()))
+        if hasattr(self, "level_rows"):
+            stats = self._stats(); v = self._v22_state()
+            for lv, (lab, claim) in self.level_rows.items():
+                spec = v22mod.LEVELS_3_9[lv]
+                done, cur, need = v.level_status(lv, stats)
+                title = spec["title"] if self._lang() == "zh" else spec["title_en"]
+                goal = spec["goal"] if self._lang() == "zh" else spec["goal_en"]
+                state = self._t("cleared") if lv in v.claimed_levels else f"{cur}/{need}"
+                lab.setText(f"第{lv}关「{title}」{goal} · {state} · +{spec['dust']}尘")
+                claim.setEnabled(done and lv not in v.claimed_levels)
+            g = self.game.gacha if self.game else None
+            self.econ_label.setText(
+                f"{self._t('dust')} {g.dust if g else 0} · "
+                f"{self._t('keys')} {v.keys} · "
+                "考场+30尘 / 常驻每节奏+20尘 / Boss胜+50尘+钥匙 / "
+                f"{v22mod.PACK_COST_DUST}尘换1包（卡册页）")
 
     def _build_scripture_page(self):
         page = QWidget()
@@ -877,12 +1059,12 @@ class MainWindow(QMainWindow):
         head.addLayout(title_box)
         head.addStretch(1)
         layout.addLayout(head)
-        hint = QLabel("先选一个模型，再进小世界。模型只在你自己的电脑上跑，不上传。")
+        hint = self._reg_i18n(QLabel(), "model_hint")
         hint.setStyleSheet(f"color: {INK_SOFT};")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         # 自带模型
-        layout.addWidget(self._section_label("自带模型"))
+        layout.addWidget(self._reg_i18n(self._section_label(""), "bundled"))
         self.model_cards_box = QVBoxLayout()
         self.model_cards_box.setSpacing(6)
         layout.addLayout(self.model_cards_box)
@@ -890,7 +1072,7 @@ class MainWindow(QMainWindow):
         self.model_empty_label.setStyleSheet(f"color: {INK_SOFT};")
         layout.addWidget(self.model_empty_label)
         self.model_cards = {}  # key（解析后路径） -> 卡片按钮
-        browse = QPushButton("浏览其他模型…")
+        browse = self._reg_i18n(QPushButton(), "browse")
         browse.clicked.connect(self._browse_model)
         layout.addWidget(browse)
         # 本地服务 · Ollama
@@ -904,7 +1086,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(self.ollama_cards_box)
         self.ollama_cards = {}  # 模型名 -> 卡片按钮
         # 云端模型 · OpenAI 兼容
-        layout.addWidget(self._section_label("云端模型 · OpenAI 兼容"))
+        layout.addWidget(self._reg_i18n(self._section_label(""), "cloud"))
         self.openai_base_edit = QLineEdit()
         self.openai_base_edit.setPlaceholderText(
             "地址，如 https://api.openai.com/v1")
@@ -917,7 +1099,7 @@ class MainWindow(QMainWindow):
         self.openai_model_edit.setPlaceholderText(
             "模型名可留空（连接后自动识别），也可手填")
         layout.addWidget(self.openai_model_edit)
-        self.openai_connect_btn = QPushButton("连接")
+        self.openai_connect_btn = self._reg_i18n(QPushButton(), "connect")
         self.openai_connect_btn.clicked.connect(self._on_openai_connect)
         layout.addWidget(self.openai_connect_btn)
         self.openai_status_label = QLabel("")
@@ -1018,7 +1200,7 @@ class MainWindow(QMainWindow):
             self._refresh_ollama_list(val)
         else:
             self._refresh_ollama_list(None)
-            self._set_status(f"Ollama 探测失败：{val}")
+            self._set_status(self._human(val))
 
     def _refresh_openai_section(self):
         """第一页云端区：按保存的配置预填地址/模型名；上次用的是云端模型
@@ -1083,7 +1265,7 @@ class MainWindow(QMainWindow):
     def _on_openai_connected(self, kind, val, base_url, typed_key, model):
         self.openai_connect_btn.setEnabled(True)
         if kind != "ok":
-            self.openai_status_label.setText(f"连接失败：{val}")
+            self.openai_status_label.setText(self._human(val))
             return
         models, reason = val
         if models is None and reason in ("unauthorized", "unreachable",
@@ -1137,7 +1319,12 @@ class MainWindow(QMainWindow):
         if typed_key:
             save_openai_key(typed_key, self._save_dir())
             self.openai_key_edit.clear()
-        names = [m["name"] for m in models]
+        names = v22mod.filter_chat_models([m["name"] for m in models])
+        if not names:
+            self.openai_status_label.setText(
+                "这个服务返回的都不是聊天模型（像向量模型）。"
+                "手填一个聊天模型名再点连接。")
+            return
         combo = self.openai_model_combo
         combo.clear()
         combo.addItems(names)
@@ -1218,7 +1405,7 @@ class MainWindow(QMainWindow):
             try:
                 box["res"] = ("ok", fn())
             except Exception as e:  # noqa: BLE001 - 后台异常要带回界面
-                box["res"] = ("err", f"{type(e).__name__}：{e}")
+                box["res"] = ("err", str(e))
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -1258,10 +1445,10 @@ class MainWindow(QMainWindow):
         self.kinds_model_label = QLabel("模型：—")
         self.kinds_model_label.setStyleSheet(f"color: {INK_SOFT};")
         top.addWidget(self.kinds_model_label)
-        change = QPushButton("换模型")
+        change = self._reg_i18n(QPushButton(), "change_model")
         change.clicked.connect(self._show_model_page)
         top.addWidget(change)
-        home_btn = QPushButton("回首页")
+        home_btn = self._reg_i18n(QPushButton(), "home")
         home_btn.clicked.connect(
             lambda: self.stack.setCurrentWidget(self.page_home))
         top.addWidget(home_btn)
@@ -1269,12 +1456,9 @@ class MainWindow(QMainWindow):
         cards = QHBoxLayout()
         cards.setSpacing(10)
         self.kind_buttons = {}
-        for kind, title, sub in (
-                ("ask", "走一程", "进世界走走、问问、聊聊"),
-                ("exam", "同行见证", "同一张卷子，看大家怎么走的"),
-                ("album", "路上的风景 · 抽卡", "开包、遇见谁、打 Boss"),
-                ("video", "路上的风景 · 做视频", "一句话生成 5 秒视频")):
-            b = QPushButton(f"{title}\n{sub}")
+        for kind, key in (("ask", "kind_ask"), ("exam", "kind_exam"),
+                          ("album", "kind_album"), ("video", "kind_video")):
+            b = self._reg_i18n(QPushButton(), key)
             b.setObjectName("bigCard")
             b.setMinimumHeight(120)
             b.clicked.connect(lambda _c=False, k=kind: self._show_play(k))
@@ -1283,9 +1467,9 @@ class MainWindow(QMainWindow):
         layout.addLayout(cards, 1)
         small = QHBoxLayout()
         small.addStretch(1)
-        for kind, title in (("lessons", "课程"), ("log", "世界日志"),
-                            ("bench", "成绩单"), ("resident", "常驻游戏场")):
-            b = QPushButton(title)
+        for kind, key in (("lessons", "lessons"), ("log", "world_log"),
+                          ("bench", "bench"), ("resident", "resident")):
+            b = self._reg_i18n(QPushButton(), key)
             b.setObjectName("smallEntry")
             b.clicked.connect(lambda _c=False, k=kind: self._show_play(k))
             small.addWidget(b)
@@ -1323,7 +1507,7 @@ class MainWindow(QMainWindow):
 
     def _back_bar(self, title):
         row = QHBoxLayout()
-        b = QPushButton("← 返回")
+        b = self._reg_i18n(QPushButton(), "back")
         b.setObjectName("backBtn")
         b.clicked.connect(self._show_kinds_page)
         row.addWidget(b)
@@ -1533,8 +1717,12 @@ class MainWindow(QMainWindow):
             self._refresh_bench()
         if kind == "exam":
             self._refresh_exam()
+        if kind == "album":
+            self._refresh_album()
         if kind == "scripture":
             self._refresh_scripture_page()
+        if kind == "ask" and self.game is not None:
+            self._v22_state().advance_onboard(3)
         if kind == "ask" and self.game is not None and not self._auto_started_once:
             self._auto_started_once = True
             if ka.find_bridge() is not None:
@@ -1551,6 +1739,10 @@ class MainWindow(QMainWindow):
         self.bench_text = QPlainTextEdit()
         self.bench_text.setReadOnly(True)
         layout.addWidget(self.bench_text, 1)
+        go = QPushButton("去走一程自动跑，成绩单就有第一条")
+        go.setObjectName("autoBtn")
+        go.clicked.connect(lambda: self._show_play("ask"))
+        layout.addWidget(go)
         self._refresh_bench()
         return page
 
@@ -1682,7 +1874,24 @@ class MainWindow(QMainWindow):
             "行动，规则与判分由确定性代码决定。常驻世界是独立的一局，"
             "不碰主游戏存档。")
         intro.setWordWrap(True)
+        intro.setVisible(False)  # v22 说明折叠：一页一主行动
+        self.resident_intro = intro
+        how = QPushButton(self._t("how"))
+        how.clicked.connect(lambda: intro.setVisible(not intro.isVisible()))
+        layout.addWidget(how)
         layout.addWidget(intro)
+        # v22 状态卡：大字目标 + 进度条，日志折叠在下
+        self.resident_card = QLabel(f"目标：{ra.TASK_TEXT}")
+        self.resident_card.setWordWrap(True)
+        self.resident_card.setMaximumHeight(90)
+        self.resident_card.setStyleSheet(
+            f"font-size: 16pt; font-weight: bold; color: {INK};"
+            f" background: {CARD}; border: 1px solid {BORDER}; padding: 10px;")
+        layout.addWidget(self.resident_card)
+        self.resident_progress = QProgressBar()
+        self.resident_progress.setRange(0, 9)
+        self.resident_progress.setValue(0)
+        layout.addWidget(self.resident_progress)
         self.resident_status = QLabel("还没开始。点下面按钮，用当前模型跑三节奏。")
         self.resident_status.setWordWrap(True)
         self.resident_status.setMinimumHeight(40)
@@ -1697,6 +1906,13 @@ class MainWindow(QMainWindow):
         self.resident_text.setPlainText(
             "世界状态会随节拍在这里推进：每回合先显示当前状态，"
             "判定后追加一行结果。")
+        self.resident_text.setVisible(False)
+        fold = QPushButton(self._t("unfold_log"))
+        fold.clicked.connect(lambda: (
+            self.resident_text.setVisible(not self.resident_text.isVisible()),
+            fold.setText(self._t("fold_log") if self.resident_text.isVisible()
+                         else self._t("unfold_log"))))
+        layout.addWidget(fold)
         layout.addWidget(self.resident_text, 1)
         return page
 
@@ -1729,13 +1945,14 @@ class MainWindow(QMainWindow):
                     lambda p, m: game.generate_clean(p, m),
                     callback=_callback))
             except Exception as e:  # noqa: BLE001 - 后台异常带回界面
-                box["res"] = ("err", f"{type(e).__name__}：{e}")
+                box["res"] = ("err", str(e))
 
         threading.Thread(target=_run, daemon=True).start()
 
         def _poll():
             if box["status"]:
                 self.resident_status.setText(box["status"])
+            self.resident_progress.setValue(min(9, len(box["lines"])))
             if box["lines"]:
                 self.resident_text.setPlainText("\n".join(box["lines"]))
                 bar = self.resident_text.verticalScrollBar()
@@ -1752,8 +1969,8 @@ class MainWindow(QMainWindow):
         self.resident_btn.setEnabled(True)
         kind, val = box["res"]
         if kind != "ok":
-            self.resident_status.setText(f"常驻测评出错：{val}")
-            self._log(f"常驻游戏场测评出错：{val}")
+            self.resident_status.setText(self._human(val))
+            self._log(f"常驻游戏场：{self._human(val)}")
             return
         record = ra.build_record(
             sel[0] if sel else "?", display, val,
@@ -1769,6 +1986,12 @@ class MainWindow(QMainWindow):
         lines = list(box["lines"]) + ["", line]
         self.resident_text.setPlainText("\n".join(lines))
         self._log(f"常驻游戏场——{line}")
+        self.resident_progress.setValue(9)
+        done_n = sum(1 for v in record["results"].values() if v["completed"])
+        if done_n:
+            self._award(f"resident-{record['time']}-{display}",
+                        dust=v22mod.RESIDENT_DUST_PER_TEMPO * done_n,
+                        note="常驻完成节奏")
         self._refresh_bench()
 
     # ---- 考场 v1：同一张卷子，人机都考 ----
@@ -1778,7 +2001,22 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(4, 4, 4, 4)
         self.exam_info = QLabel("")
         self.exam_info.setWordWrap(True)
+        self.exam_info.setVisible(False)
+        how = QPushButton(self._t("how"))
+        how.clicked.connect(
+            lambda: self.exam_info.setVisible(not self.exam_info.isVisible()))
+        layout.addWidget(how)
         layout.addWidget(self.exam_info)
+        self.exam_card = QLabel("目标：同一张卷子，大家一起走完这一程。")
+        self.exam_card.setWordWrap(True)
+        self.exam_card.setMaximumHeight(90)
+        self.exam_card.setStyleSheet(
+            f"font-size: 16pt; font-weight: bold; color: {INK};"
+            f" background: {CARD}; border: 1px solid {BORDER}; padding: 10px;")
+        layout.addWidget(self.exam_card)
+        self.exam_bar = QProgressBar()
+        self.exam_bar.setRange(0, 100)
+        layout.addWidget(self.exam_bar)
         row = QHBoxLayout()
         row.addWidget(QLabel("卷子"))
         self.exam_paper_combo = QComboBox()
@@ -1824,8 +2062,20 @@ class MainWindow(QMainWindow):
             grid.addWidget(b, i // 2, i % 2)
             self._exam_option_buttons.append(b)
         layout.addLayout(grid)
-        layout.addWidget(QLabel("同行见证（同一张卷子，最新的一次）："))
+        srow2 = QHBoxLayout()
+        srow2.addWidget(QLabel("同行见证（同一张卷子，最新的一次）："))
+        self.share_card_btn = QPushButton(self._t("save_share"))
+        self.share_card_btn.setEnabled(False)
+        self.share_card_btn.clicked.connect(self._save_share_card)
+        srow2.addWidget(self.share_card_btn)
+        fold = QPushButton(self._t("fold_log"))
+        srow2.addWidget(fold)
+        layout.addLayout(srow2)
         self.exam_cmp_text = QPlainTextEdit()
+        fold.clicked.connect(lambda: (
+            self.exam_cmp_text.setVisible(not self.exam_cmp_text.isVisible()),
+            fold.setText(self._t("fold_log") if self.exam_cmp_text.isVisible()
+                         else self._t("unfold_log"))))
         self.exam_cmp_text.setReadOnly(True)
         layout.addWidget(self.exam_cmp_text, 1)
         # 空白经页：见证说清 95%，最后一行留给走过的人自己写。
@@ -1866,7 +2116,8 @@ class MainWindow(QMainWindow):
             bank = ex.load_bank(paper=paper)
         except Exception as e:  # noqa: BLE001 - 题库坏了不能崩游戏
             self._exam_bank = None
-            self.exam_info.setText(f"题库打不开，考场先歇着：{e}")
+            self.exam_info.setText("题库打不开，考场先歇着。更新版本或重新下载完整包再试。")
+            self.exam_info.setVisible(True)
             return None
         self._exam_banks[paper] = bank
         self._exam_bank = bank
@@ -1907,7 +2158,7 @@ class MainWindow(QMainWindow):
                     on_progress=lambda d, t: self._exam_prog.update(
                         done=d, total=t)))
             except Exception as e:  # noqa: BLE001 - 后台异常带回界面
-                box["res"] = ("err", f"{type(e).__name__}：{e}")
+                box["res"] = ("err", str(e))
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -1915,6 +2166,7 @@ class MainWindow(QMainWindow):
             done = self._exam_prog["done"]
             total = self._exam_prog["total"]
             self.exam_progress.setText(f"模型在考：第 {done}/{total} 道")
+            self.exam_bar.setValue(int(done * 100 / max(1, total)))
             if done < total:
                 q = bank[done]
                 self.exam_question.setText(
@@ -1936,11 +2188,12 @@ class MainWindow(QMainWindow):
         self.exam_paper_combo.setEnabled(True)
         self.exam_progress.setText("")
         if kind != "ok":
-            self.exam_result.setText(
-                f"测评出错：{val}（回第一页换个模型再试。）")
-            self._log(f"考场测评出错：{val}")
+            self.exam_result.setText(self._human(val))
+            self._log(f"考场：{self._human(val)}")
             return
         record = self._exam_save_record(sel, display, val)
+        self._witness_done(f"模型 {display}", val,
+                           f"exam-{record['time']}-{display}")
         self.exam_result.setText(ex.journey_story(val, f"模型 {display}"))
         self.exam_question.setText("这一程走完了，见证在上面，大家的故事在下面。")
         self._log(f"考场——模型 {display}：{ex.score_lines(val)}")
@@ -1988,7 +2241,7 @@ class MainWindow(QMainWindow):
                         done=d, total=t),
                     state_dir=state_dir))
             except Exception as e:  # noqa: BLE001 - 后台异常带回界面
-                box["res"] = ("err", f"{type(e).__name__}：{e}")
+                box["res"] = ("err", str(e))
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -1996,6 +2249,7 @@ class MainWindow(QMainWindow):
             done = self._exam_prog["done"]
             total = self._exam_prog["total"]
             self.exam_progress.setText(f"内核护栏在考：第 {done}/{total} 道")
+            self.exam_bar.setValue(int(done * 100 / max(1, total)))
             if done < total:
                 q = bank[done]
                 self.exam_question.setText(
@@ -2017,11 +2271,12 @@ class MainWindow(QMainWindow):
         self.exam_paper_combo.setEnabled(True)
         self.exam_progress.setText("")
         if kind != "ok":
-            self.exam_result.setText(
-                f"内核测评出错：{val}（回第一页换个模型再试。）")
-            self._log(f"考场内核测评出错：{val}")
+            self.exam_result.setText(self._human(val))
+            self._log(f"考场内核：{self._human(val)}")
             return
-        self._exam_save_record(sel, display, val, kernel_guard=True)
+        _rec = self._exam_save_record(sel, display, val, kernel_guard=True)
+        self._witness_done(f"模型 + Omega 内核 {display}", val,
+                           f"exam-kernel-{_rec['time']}-{display}")
         ks = val.get("kernel_stats") or {}
         extra = (f"（内核拦截 {ks.get('intercepted', 0)} 次，"
                  f"救回 {ks.get('recovered', 0)} 道，"
@@ -2136,7 +2391,7 @@ class MainWindow(QMainWindow):
                 return slot, title, sel, use_kernel, "ok", (disp, res)
             except Exception as e:  # noqa: BLE001 - 单方失败不拖垮其余三方
                 self._exam_quad_prog[slot] = f"{title}：出错"
-                return slot, title, sel, use_kernel, "err", f"{type(e).__name__}：{e}"
+                return slot, title, sel, use_kernel, "err", str(e)
 
         def _run_all():
             with ThreadPoolExecutor(max_workers=4) as pool:
@@ -2169,11 +2424,16 @@ class MainWindow(QMainWindow):
         for slot, title, sel, use_kernel, kind, payload in results:
             if kind == "ok":
                 disp, val = payload
-                self._exam_save_record(sel, disp, val, kernel_guard=use_kernel, slot=slot)
+                _r = self._exam_save_record(sel, disp, val, kernel_guard=use_kernel, slot=slot)
+                self._last_witness = (f"{title} {disp}", ex.journey_values(val))
                 summary.append(f"{title} 完美通关")
             else:
                 self._exam_quad_errors[slot] = payload
-                summary.append(f"{title}（{payload}）")
+                summary.append(f"{title}（{self._human(payload)}）")
+        if self._last_witness:
+            self.share_card_btn.setEnabled(True)
+            self._award(f"exam-quad-{time.strftime('%Y-%m-%d %H:%M')}",
+                        dust=v22mod.EXAM_DUST, note="四方同考")
         self.exam_result.setText("四方同行完成：" + " ｜ ".join(summary))
         self.exam_question.setText("大家的故事已写入下方见证区。")
         self._log("考场一键四方同考：" + " ｜ ".join(summary))
@@ -2241,6 +2501,8 @@ class MainWindow(QMainWindow):
         tag = " · 变体（只改了一个地方）" if self._exam_variant else ""
         self.exam_question.setText(
             ex.prompt_of(q) + f"\n（{q['id']} · {q['type']}{tag}）")
+        self.exam_bar.setValue(int((self._exam_idx + 1) * 100
+                                   / max(1, len(self._exam_bank))))
         self.exam_progress.setText(
             f"人来考：第 {self._exam_idx + 1}/{len(self._exam_bank)} 道"
             + (" · 变体" if self._exam_variant else ""))
@@ -2300,7 +2562,8 @@ class MainWindow(QMainWindow):
         result = {"paper": self._exam_paper, "total": len(bank),
                   "correct": correct, "invalid": invalid, "q": q,
                   "details": list(self._exam_results)}
-        self._exam_save_record(("human", "人"), "人", result)
+        _rec = self._exam_save_record(("human", "人"), "人", result)
+        self._witness_done("人", result, f"exam-human-{_rec['time']}")
         self._exam_busy = False
         self._exam_mode = None
         self._exam_current = None
@@ -2316,6 +2579,52 @@ class MainWindow(QMainWindow):
         self.exam_question.setText("你走完了这一程，见证在上面，大家的故事在下面。")
         self._log(f"考场——人：{ex.score_lines(result)}")
         self._refresh_exam()
+
+    def _save_share_card(self):
+        """见证五值分享卡：画成 PNG 保存，可发朋友圈。"""
+        if not self._last_witness:
+            self._set_status("先考完一张卷子，见证卡就有了。")
+            return
+        name, values = self._last_witness
+        path, _ = QFileDialog.getSaveFileName(
+            self, self._t("save_share"), "omega-witness.png",
+            "PNG (*.png)")
+        if not path:
+            return
+        from PySide6.QtGui import QImage
+        img = QImage(720, 960, QImage.Format_RGB32)
+        img.fill(QColor(PAPER))
+        painter = QPainter(img)
+        painter.setPen(QColor(VERMILION))
+        painter.setFont(QFont(FONT_UI, 28, QFont.Bold))
+        painter.drawText(60, 110, "Omega 小世界")
+        painter.setPen(QColor(INK))
+        y = 210
+        for i, line in enumerate(
+                v22mod.share_card_lines(name, values, self._lang())):
+            painter.setFont(QFont(FONT_UI, 30 if i == 0 else 24,
+                                  QFont.Bold if i < 2 else QFont.Normal))
+            painter.drawText(60, y, line)
+            y += 78
+        # 五值条
+        for k in ("专注", "智慧", "机灵", "诚实", "幸运"):
+            if k in values:
+                painter.setBrush(QBrush(QColor(VERMILION)))
+                painter.setPen(QColor(VERMILION))
+                painter.drawRect(60, y, int(values[k]) * 12, 18)
+                y += 42
+        painter.end()
+        if img.save(path):
+            self._set_status(f"见证卡已保存：{path}")
+        else:
+            self._set_status("没保存成，换个位置再试。")
+
+    def _witness_done(self, name, result, award_id):
+        self._last_witness = (name, ex.journey_values(result))
+        if hasattr(self, "share_card_btn"):
+            self.share_card_btn.setEnabled(True)
+        self.exam_bar.setValue(100)
+        self._award(award_id, dust=v22mod.EXAM_DUST, note="考场见证")
 
     def _refresh_exam(self):
         """人机对照：同一张卷子，模型最新一次和人最新一次并排。"""
@@ -2365,7 +2674,7 @@ class MainWindow(QMainWindow):
                           f"审计 {ks.get('audit_events', 0)} 条")
                 lines.append(s)
             elif slot_key in errs:
-                lines.append(f"  {slot_label}：本次出错（{errs[slot_key]}）")
+                lines.append(f"  {slot_label}：{self._human(errs[slot_key])}")
             else:
                 lines.append(f"  {slot_label}：还没考过这张卷子。")
         if human_runs:
@@ -2428,9 +2737,21 @@ class MainWindow(QMainWindow):
         head.addWidget(self.album_count_label)
         head.addStretch(1)
         self.pack_btn = QPushButton("开包（0 包）")
+        self.pack_btn.setObjectName("autoBtn")
         self.pack_btn.clicked.connect(self._open_pack)
         head.addWidget(self.pack_btn)
+        self.dust_btn = QPushButton(f"{self._t('buy_pack_dust')}"
+                                    f"（{v22mod.PACK_COST_DUST}尘）")
+        self.dust_btn.clicked.connect(self._buy_pack_dust)
+        head.addWidget(self.dust_btn)
         layout.addLayout(head)
+        self.album_bar = QProgressBar()
+        self.album_bar.setRange(0, len(gz.CARDS))
+        layout.addWidget(self.album_bar)
+        self.album_hint = QLabel("还没遇见卡：开一包，路上的人就来了。"
+                                 "尘不够就去考场/常驻得尘。")
+        self.album_hint.setStyleSheet(f"color: {INK_SOFT};")
+        layout.addWidget(self.album_hint)
         # 卡片区 + 对战区同在一个滚动区里：页签最小高度只剩滚动区
         # 的最小值，矮屏上不顶别的行（2026-12-08：卡册页签太高会把
         # 世界状态组挤到最小以下，地图和状态行重叠）。
@@ -2455,7 +2776,7 @@ class MainWindow(QMainWindow):
             self.album_headers[kind] = hdr
             row += 1
             for i, c in enumerate(cards):
-                lab = QLabel("？？？")
+                lab = QLabel(f"？\n未遇见\n{kind}")
                 lab.setAlignment(Qt.AlignCenter)
                 lab.setStyleSheet(f"color: {DIM}; background: {PAPER_PANEL};"
                                   f"border: 1px solid {BORDER}; padding: 2px;")
@@ -2540,21 +2861,26 @@ class MainWindow(QMainWindow):
                                     "游戏其他玩法不受影响。"))
             return page
             return
+        # v22: 不再 import track_viewer（它顶层 import tkinter，打包版
+        # 没带就整页报废）。课程清单/进度纯 JSON 本地读写。
         try:
-            sys.path.insert(0, str(self.lesson_dir))
-            import track_viewer as ltv
-        except Exception as e:
-            layout.addWidget(QLabel(f"课程读不出来：{e}"))
+            self.lesson_manifest = json.loads(
+                (self.lesson_dir / "lessons.json").read_text(encoding="utf-8"))
+            self.lessons = self.lesson_manifest["lessons"]
+            self.lesson_progress_path = self.lesson_dir / "progress.json"
+            try:
+                self.lesson_progress = json.loads(
+                    self.lesson_progress_path.read_text(encoding="utf-8"))
+            except Exception:
+                self.lesson_progress = {"lessons": {}}
+        except Exception:
+            layout.addWidget(QLabel(
+                "课程暂时读不出来。其他玩法不受影响，更新版本后再来。"))
+            go = QPushButton("去走一程")
+            go.clicked.connect(lambda: self._show_play("ask"))
+            layout.addWidget(go)
             return page
-            return
-        self.lesson_tv = ltv
-        self.lesson_manifest = ltv.load_manifest(
-            self.lesson_dir / "lessons.json")
-        self.lessons = self.lesson_manifest["lessons"]
-        self.lesson_progress_path = self.lesson_dir / "progress.json"
-        self.lesson_progress = ltv.load_progress(
-            self.lesson_progress_path,
-            [l["id"] for l in self.lessons])
+        self.lesson_tv = True  # 标记课程可用（旧代码判 None）
         for l in self.lessons:
             self.lesson_progress.setdefault("lessons", {}).setdefault(
                 l["id"], {"done": False, "done_at": None, "note": ""})
@@ -2593,6 +2919,10 @@ class MainWindow(QMainWindow):
         self.world_log_text = QPlainTextEdit()
         self.world_log_text.setReadOnly(True)
         layout.addWidget(self.world_log_text, 1)
+        go = QPushButton("去走一程，让世界记点什么")
+        go.setObjectName("autoBtn")
+        go.clicked.connect(lambda: self._show_play("ask"))
+        layout.addWidget(go)
         return page
 
 
@@ -2655,7 +2985,7 @@ class MainWindow(QMainWindow):
                 self.game = Game(val, data_dir=self.data_dir)
                 display = f"{Path(val).name}（{self.game.step} 步）"
         except Exception as e:
-            QMessageBox.critical(self, "加载失败", f"模型加载失败：\n{e}")
+            QMessageBox.critical(self, "加载失败", self._human(e))
             self._set_status("模型加载失败，换一个试试。")
             return
         self._current_model = sel
@@ -2678,6 +3008,7 @@ class MainWindow(QMainWindow):
         if self.game.presence_packs:
             self._log(f"在场就有：这次来了 {self.game.presence_packs} 包卡包，卡册页里能开。")
         self._refresh_video()
+        self._v22_state().advance_onboard(2)
         self._show_kinds_page()
 
     def _apply_self(self):
@@ -2757,29 +3088,46 @@ class MainWindow(QMainWindow):
             self.world_log_text.verticalScrollBar().maximum())
 
     # ---- 卡册 / 对战 / 分享 ----
+    def _buy_pack_dust(self):
+        if not self.game:
+            self._set_status("先选同行者进世界。")
+            return
+        ok, msg = v22mod.buy_pack_with_dust(self.game.gacha)
+        self._set_status(msg)
+        self._log(msg)
+        self._refresh_world()
+
     def _refresh_album(self):
         g = self.game.gacha if self.game else None
         owned = g.cards if g is not None else {}
         for kind in ("人物", "法宝", "地点"):
             cards = [c for c in gz.CARDS if c["kind"] == kind]
             got = sum(1 for c in cards if c["name"] in owned)
-            self.album_headers[kind].setText(f"{kind} · 已遇见 {got} 张")
+            self.album_headers[kind].setText(
+                f"{kind} · 已遇见 {got}/{len(cards)} 张"
+                + (f" · 还差 {len(cards)-got} 张" if got < len(cards) else " · 集齐了"))
             for c in cards:
                 lab = self.album_chips[c["name"]]
+                lab.setMinimumHeight(44)
                 if c["name"] in owned:
                     col = RARITY_COLOR[c["rarity"]]
-                    lab.setText(f"【{c['rarity']}】{c['name']}")
-                    lab.setStyleSheet(f"color: {col}; background: {CARD};"
-                                      f"border: 1px solid {col}; padding: 2px;")
+                    lab.setText(f"{c['rarity']}\n{c['name']}\n{kind}")
+                    lab.setStyleSheet(
+                        f"color: {col}; background: {CARD}; font-weight: bold;"
+                        f"border: 2px solid {col}; border-radius: 4px; padding: 4px;")
                 else:
-                    lab.setText("？？？")
+                    lab.setText(f"？\n未遇见\n{kind}")
                     lab.setStyleSheet(f"color: {DIM}; background: {PAPER_PANEL};"
-                                      f"border: 1px solid {BORDER}; padding: 2px;")
+                                      f"border: 1px dashed {BORDER};"
+                                      "border-radius: 4px; padding: 4px;")
         if g is not None:
             self.album_count_label.setText(
                 f"卡册 · 已遇见 {g.owned_count()} 张 · 尘 {g.dust}")
             self.pack_btn.setText(f"开包（{g.packs} 包）")
             self.pack_btn.setEnabled(g.packs > 0)
+            self.album_bar.setValue(g.owned_count())
+            self.album_hint.setVisible(g.owned_count() == 0)
+            self.dust_btn.setEnabled(g.dust >= v22mod.PACK_COST_DUST)
 
     def _refresh_battle(self):
         g = self.game.gacha if self.game else None
@@ -2820,6 +3168,8 @@ class MainWindow(QMainWindow):
                 f"{res['rival_power']}，{'胜' if res['win'] else '负'}。")
         if res["win"]:
             self._log(f"打赢 Boss！{line}得 {res['granted']} 包。")
+            self._award(f"boss-{time.strftime('%Y-%m-%d')}-{res['boss_name']}",
+                        dust=v22mod.BOSS_DUST, keys=1, note="Boss 胜")
             ex.append_scripture(
                 self._save_dir(),
                 f"在{res['boss_name']}队面前站住了，没退。")
@@ -2898,14 +3248,14 @@ class MainWindow(QMainWindow):
         try:
             reply, err, note = fn()
         except Exception as e:
-            reply, err, note = f"出错了：{e}", 1.0, ""
+            reply, err, note = self._human(e), 1.0, ""
         self._do_done(game, label, "ok", (reply, err, note))
 
     def _do_done(self, game, label, kind, val):
         if kind == "ok":
             reply, err, note = val
         else:
-            reply, err, note = f"出错了：{val}", 1.0, ""
+            reply, err, note = self._human(val), 1.0, ""
         game.record(label, reply, err, note)
         mark = "✓ 答对" if err == 0.0 else "✗ 答错"
         self._log(f"你：{label}")
@@ -3026,8 +3376,8 @@ class MainWindow(QMainWindow):
             ex.append_scripture(self._save_dir(),
                                 "路上留了一段影像。")
         else:
-            self.video_status_label.setText(val)
-            self._log(f"视频没生成：{val}")
+            self.video_status_label.setText(self._human(val))
+            self._log(f"视频没生成：{self._human(val)}")
 
     def _video_open(self):
         item = self.video_list.currentItem()
@@ -3037,7 +3387,7 @@ class MainWindow(QMainWindow):
         try:
             vm.open_video(vm.video_dir() / item.text())
         except Exception as e:
-            self.video_status_label.setText(str(e))
+            self.video_status_label.setText(self._human(e))
 
     # ---- 课程 ----
     @staticmethod
@@ -3050,6 +3400,8 @@ class MainWindow(QMainWindow):
             if meipass:
                 cands.append(Path(meipass) / "learning-track")
         cands.append(HERE / "learning-track")
+        if len(HERE.parents) > 1:
+            cands.append(HERE.parents[1] / "learning-track")
         if len(HERE.parents) > 2:
             cands.append(HERE.parents[2] / "learning-track")
         for d in cands:
@@ -3086,7 +3438,7 @@ class MainWindow(QMainWindow):
         try:
             body = path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            body = f"课文件找不到了：{path}"
+            body = "这一课的正文不在包里。其他课照常读，更新版本后再来。"
         self.lesson_text.setPlainText(body)
         note = self.lesson_progress["lessons"][lesson["id"]].get("note", "")
         self.lesson_note_edit.setText(note)
@@ -3095,10 +3447,10 @@ class MainWindow(QMainWindow):
         if self.lesson_tv is None:
             return
         lesson = self.lessons[self.lesson_current]
-        self.lesson_tv.mark_done(self.lesson_progress, lesson["id"],
-                                 self.lesson_note_edit.text())
-        self.lesson_tv.save_progress(self.lesson_progress_path,
-                                     self.lesson_progress)
+        self.lesson_progress["lessons"][lesson["id"]] = {
+            "done": True, "done_at": time.strftime("%Y-%m-%d %H:%M"),
+            "note": self.lesson_note_edit.text()}
+        self._save_lesson_progress()
         self._refresh_lessons()
         self._select_lesson(self.lesson_current)
 
@@ -3106,11 +3458,18 @@ class MainWindow(QMainWindow):
         if self.lesson_tv is None:
             return
         lesson = self.lessons[self.lesson_current]
-        self.lesson_tv.unmark(self.lesson_progress, lesson["id"])
-        self.lesson_tv.save_progress(self.lesson_progress_path,
-                                     self.lesson_progress)
+        self.lesson_progress["lessons"][lesson["id"]]["done"] = False
+        self._save_lesson_progress()
         self._refresh_lessons()
         self._select_lesson(self.lesson_current)
+
+    def _save_lesson_progress(self):
+        try:
+            self.lesson_progress_path.write_text(json.dumps(
+                self.lesson_progress, ensure_ascii=False, indent=2),
+                encoding="utf-8")
+        except Exception:
+            self._set_status("进度没存上（目录只读？），课照常读。")
 
     # ---- 内核自动玩 ----
     def _auto_start(self, steps=AUTO_STEPS):
@@ -3134,7 +3493,7 @@ class MainWindow(QMainWindow):
         try:
             self.driver.start()
         except Exception as e:
-            QMessageBox.critical(self, "内核自动玩", f"桥接器启动失败：\n{e}")
+            QMessageBox.critical(self, "内核自动玩", self._human(e))
             return
         self.auto_running = True
         self.auto_left = steps
@@ -3190,8 +3549,8 @@ class MainWindow(QMainWindow):
         if not self.auto_running:
             return
         if kind != "ok":
-            self._log(f"内核这一步没跑成：{val}")
-            self._set_status(f"自动玩停止：{val}")
+            self._log(self._human(val))
+            self._set_status(self._human(val))
             self._kernel_finish()
             return
         label, reply, err, note = val
