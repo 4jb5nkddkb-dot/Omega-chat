@@ -37,7 +37,9 @@ if BUNDLE_MODEL and not MODEL.is_file():
 FFMPEG = HERE / os.environ.get("OMEGA_FFMPEG_EXE", "ffmpeg.exe")
 FFMPEG_NOTICE = HERE / "ffmpeg-NOTICE.txt"
 
-datas = [(str(GUI / "omega.toml"), ".")]
+datas = [(str(GUI / "omega.toml"), "."),
+         # v23 本地 agent 入口源码随包（本机调用，见 agent_entry.py 头注释）
+         (str(GUI / "agent_entry.py"), ".")]
 # 水墨封面：正式 600x800（视觉锚）+ itch 横版（地图淡底）进 onedir 根；
 # gui/assets 是本地未追踪的底子图，有才带。
 for _cover in ("omega_cover_600x800.png", "omega_cover_itch_630x500.png"):
@@ -91,7 +93,8 @@ a = Analysis(
     hiddenimports=["PIL", "PIL.Image", "PIL.ImageDraw", "PIL.ImageFont",
                    "PIL.ImageEnhance",
                    "omega_cognitive_kernel_python",
-                   "omega_cognitive_kernel_python.omega_cognitive_kernel_python"],
+                   "omega_cognitive_kernel_python.omega_cognitive_kernel_python",
+                   "agent_entry"],
     hookspath=[],
     runtime_hooks=[],
     excludes=[],

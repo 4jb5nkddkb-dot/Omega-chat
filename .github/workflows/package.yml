@@ -62,17 +62,17 @@ jobs:
         shell: bash
         run: |
           cat > dist/OmegaWorld/README.txt <<'EOF'
-          Omega World v22 (model s394500, kernel bundled)
+          Omega World v23 (model s394500, kernel bundled)
           Run the OmegaWorld executable in this folder.
           macOS: unsigned build - first launch right-click > Open.
           EOF
           python - <<'EOF'
           import shutil
-          shutil.make_archive("OmegaWorld-v22-${{ matrix.label }}", "zip", "dist", "OmegaWorld")
+          shutil.make_archive("OmegaWorld-v23-${{ matrix.label }}", "zip", "dist", "OmegaWorld")
           EOF
-          ls -la OmegaWorld-v22-*.zip
+          ls -la OmegaWorld-v23-*.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OmegaWorld-v22-${{ matrix.label }}
-          path: OmegaWorld-v22-${{ matrix.label }}.zip
+          name: OmegaWorld-v23-${{ matrix.label }}
+          path: OmegaWorld-v23-${{ matrix.label }}.zip

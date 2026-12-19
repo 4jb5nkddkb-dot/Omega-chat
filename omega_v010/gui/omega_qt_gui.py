@@ -69,7 +69,7 @@ import v22 as v22mod  # v22 整改：双语/人话错误/3-9关/尘经济/分享
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v22"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v23"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
