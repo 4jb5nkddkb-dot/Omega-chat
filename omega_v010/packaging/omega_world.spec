@@ -48,6 +48,12 @@ for _cover in ("omega_cover_600x800.png", "omega_cover_itch_630x500.png"):
 for _asset in ("cover_ink_600x800.png", "cover_ink_wide.png"):
     if (GUI / "assets" / _asset).is_file():
         datas.append((str(GUI / "assets" / _asset), "assets"))
+# 水墨环境乐（程序合成三纪变调，music.py 播放）：随包进 assets/
+for _track in ("music_qingyang.ogg", "music_hongyang.ogg",
+               "music_baiyang.ogg", "music_qingyang.wav",
+               "music_hongyang.wav", "music_baiyang.wav"):
+    if (GUI / "assets" / _track).is_file():
+        datas.append((str(GUI / "assets" / _track), "assets"))
 # 考场题库（2026-12-08）：卷子 paper-v1-24 的 24 道题；打进安装包的
 # data/ 里，find_exam_bank() 在 exe 目录和 _internal 下都找得到。
 # 游戏里找不到题库文件时，考场页只显示一句提示，不崩。
@@ -94,7 +100,7 @@ a = Analysis(
                    "PIL.ImageEnhance",
                    "omega_cognitive_kernel_python",
                    "omega_cognitive_kernel_python.omega_cognitive_kernel_python",
-                   "agent_entry"],
+                   "agent_entry", "music", "PySide6.QtMultimedia"],
     hookspath=[],
     runtime_hooks=[],
     excludes=[],

@@ -31,7 +31,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install deps
-        run: pip install pyinstaller numpy gdown pillow PySide6-Essentials "omega-cognitive-kernel>=3.2.1"
+        run: pip install pyinstaller numpy gdown pillow PySide6-Essentials PySide6-Addons "omega-cognitive-kernel>=3.2.1"
 
       - name: Verify kernel package imports
         run: python -c "import omega_cognitive_kernel_python; print('kernel ok')"
@@ -62,17 +62,17 @@ jobs:
         shell: bash
         run: |
           cat > dist/OmegaWorld/README.txt <<'EOF'
-          Omega World v23 (model s394500, kernel bundled)
+          Omega World v24 (model s394500, kernel bundled)
           Run the OmegaWorld executable in this folder.
           macOS: unsigned build - first launch right-click > Open.
           EOF
           python - <<'EOF'
           import shutil
-          shutil.make_archive("OmegaWorld-v23-${{ matrix.label }}", "zip", "dist", "OmegaWorld")
+          shutil.make_archive("OmegaWorld-v24-${{ matrix.label }}", "zip", "dist", "OmegaWorld")
           EOF
-          ls -la OmegaWorld-v23-*.zip
+          ls -la OmegaWorld-v24-*.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OmegaWorld-v23-${{ matrix.label }}
-          path: OmegaWorld-v23-${{ matrix.label }}.zip
+          name: OmegaWorld-v24-${{ matrix.label }}
+          path: OmegaWorld-v24-${{ matrix.label }}.zip

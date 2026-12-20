@@ -9,6 +9,9 @@
 gacha_progress.json、dialog_log.jsonl）原样保留，老存档照常读；上次选
 的模型另记一个小文件 last_model.json（和 player_progress.json 同目录）。
 
+v24 主线按设计稿重做：三纪青阳补地/红阳补人/白阳补天、
+书/律双进度、81关节点含地点剧情、玩家自起名封号紫薇、纪末补字；
+水墨环境乐三纪变调（music.py），中英互换覆盖 v24 全部文案。
 v18 一页经：主屏一页纸（竖排主线/三纪元印章/81关西行路点线图/三门竖排大字），关内状态题跋，经页冬至行金字。
 水墨主题：宣纸米白底、墨色字、朱砂点缀、留白；等宽字体只留在终端输出区；
 顶栏压成一行；封面（omega_v010/packaging/omega_cover_600x800.png，
@@ -66,10 +69,11 @@ import resident_arena as ra  # 常驻游戏场：三节奏计分、迟到单列
 import exam as ex  # 考场：同一张卷子，人机都考（paper-v1-24 / paper-v2）
 import kernel_exam_guard as keg  # Omega Cognitive Kernel v3.2+ 考场闭环护栏
 import v22 as v22mod  # v22 整改：双语/人话错误/3-9关/尘经济/分享卡
+import music as musicmod  # 水墨环境乐：三纪变调循环，静音持久化
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v23"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v24"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -452,13 +456,15 @@ class LevelRoadWidget(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self._current = 1
         self.on_level = None
+        self.lang = "zh"
 
     def sizeHint(self):
         from PySide6.QtCore import QSize
         return QSize(360, 360)
 
-    def set_current(self, level):
+    def set_current(self, level, cleared=()):
         self._current = max(1, min(81, int(level)))
+        self._cleared = set(cleared)
         self.update()
 
     def _points(self):
@@ -487,29 +493,34 @@ class LevelRoadWidget(QWidget):
         p.setPen(QPen(QColor("#b3a582"), 1))
         for a, b in zip(pts, pts[1:]):
             p.drawLine(QPointF(*a), QPointF(*b))
-        # 三纪元分界题字
-        p.setFont(QFont(FONT_UI, 9))
-        for era_i, era in enumerate(("青阳", "白阳", "红阳")):
-            x, y = pts[era_i * 27]
-            p.setPen(QPen(QColor(INK_SOFT)))
-            p.drawText(QRectF(x - 20, y - 26, 40, 14), Qt.AlignCenter, era)
+        # 三纪分界题字（青阳补地1-26/红阳补人27-53/白阳补天54-81）
+        p.setFont(QFont(FONT_UI, 9, QFont.Bold))
+        for _i, (name, _when, mend, lo, _hi, color, _boss) in enumerate(ml.ERA_INFO):
+            x, y = pts[lo - 1]
+            p.setPen(QPen(QColor(color if name != "白阳" else INK_SOFT)))
+            _lab = (f"{ml.ERA_INFO_EN[_i][0]}" if self.lang == "en"
+                    else f"{name}·{mend}")
+            p.drawText(QRectF(min(max(x - 40, 8), w - 88), y - 26, 80, 14),
+                       Qt.AlignCenter, _lab)
+        cleared = getattr(self, "_cleared", set())
         for i, (x, y) in enumerate(pts):
             lv = i + 1
-            if lv < self._current:
-                p.setPen(QPen(QColor(VERMILION), 1))
-                p.setBrush(QBrush(QColor(VERMILION)))
-                p.drawEllipse(QPointF(x, y), 4, 4)
+            era_color = ml.ERA_INFO[ml.era_index(lv)][5]
+            if lv in cleared:
+                p.setPen(QPen(QColor(era_color), 1))
+                p.setBrush(QBrush(QColor(era_color)))
+                p.drawEllipse(QPointF(x, y), 4.5, 4.5)
             elif lv == self._current:
                 p.setPen(QPen(QColor(VERMILION), 2))
                 p.setBrush(QBrush(QColor(CARD)))
                 p.drawEllipse(QPointF(x, y), 9, 9)
-                p.setBrush(QBrush(QColor(VERMILION)))
-                p.drawEllipse(QPointF(x, y), 3, 3)
+                p.setBrush(QBrush(QColor(era_color)))
+                p.drawEllipse(QPointF(x, y), 3.5, 3.5)
             else:
-                p.setPen(QPen(QColor(DIM), 1))
+                p.setPen(QPen(QColor(era_color), 1))
                 p.setBrush(QBrush(QColor(PAPER)))
                 p.drawEllipse(QPointF(x, y), 3.5, 3.5)
-            if lv in (1, 2, 27, 28, 54, 55, 81) or lv == self._current:
+            if lv in (1, 27, 54, 81) or lv == self._current:
                 p.setPen(QPen(QColor(INK_SOFT)))
                 p.setFont(QFont(FONT_MONO, 8))
                 p.drawText(QRectF(x - 14, y + 8, 28, 12),
@@ -518,10 +529,12 @@ class LevelRoadWidget(QWidget):
         cx, cy = pts[self._current - 1]
         p.setPen(QPen(QColor(VERMILION)))
         p.setFont(QFont(FONT_UI, 11, QFont.Bold))
-        title = {1: "第一关 · 训模型", 2: "第二关 · 自动跑"}.get(
-            self._current, f"第{self._current}关")
-        p.drawText(QRectF(min(max(cx - 70, 8), w - 148), max(cy - 40, 8),
-                          140, 18), Qt.AlignCenter, title)
+        _info = ml.level_info(self._current, self.lang)
+        title = (f"Lv {self._current} · {_info['place']} · {_info['title']}"
+                 if self.lang == "en" else
+                 f"第{self._current}关 · {_info['place']} · {_info['title']}")
+        p.drawText(QRectF(min(max(cx - 160, 8), w - 328), max(cy - 50, 8),
+                          320, 18), Qt.AlignCenter, title)
 
     def mousePressEvent(self, event):
         pos = event.position()
@@ -587,11 +600,32 @@ class MainWindow(QMainWindow):
         self._last_witness = None  # (name, values) 分享卡用
         self._i18n = []  # (widget, key) 双语刷新
         self._build()
+        self._music = musicmod.MusicPlayer(self._save_dir())
+        self._refresh_music_btn()
         self.setStatusBar(QStatusBar(self))
         self.statusBar().showMessage("正在准备…")
         self._set_enabled(False)
         QTimer.singleShot(200, lambda: self._startup(ckpt))
 
+
+    def closeEvent(self, event):
+        try:
+            self._music.stop()
+        except Exception:
+            pass
+        super().closeEvent(event)
+
+    def _refresh_music_btn(self):
+        if hasattr(self, "music_btn"):
+            key = "music_off" if self._music.muted else "music_on"
+            self.music_btn.setText(self._t(key))
+
+    def _toggle_music(self):
+        self._music.set_muted(not self._music.muted)
+        self._refresh_music_btn()
+        self._set_status("音乐已静音。" if self._music.muted and self._lang() == "zh"
+                         else "Music muted." if self._music.muted
+                         else "音乐开。" if self._lang() == "zh" else "Music on.")
 
     # ---- v22 整改 helpers ----
     def _v22_state(self):
@@ -618,6 +652,8 @@ class MainWindow(QMainWindow):
                 pass
         self._refresh_home()
         self._refresh_onboard()
+        self._refresh_mainline_page()
+        self._refresh_music_btn()
         if hasattr(self, "lang_btn"):
             self.lang_btn.setText("EN" if self._lang() == "zh" else "中文")
 
@@ -703,7 +739,7 @@ class MainWindow(QMainWindow):
             self.era_seals[era] = seal
             head.addWidget(seal)
         head.addStretch(1)
-        self.char_label = QLabel("还没选角色")
+        self.char_label = QLabel("还没起名 · 封号紫薇")
         self.char_label.setStyleSheet(f"color: {INK_SOFT}; font-size: 12pt;")
         head.addWidget(self.char_label)
         layout.addLayout(head)
@@ -721,6 +757,9 @@ class MainWindow(QMainWindow):
             onboard.addWidget(_b)
             self.onboard_btns.append(_b)
         onboard.addStretch(1)
+        self.music_btn = QPushButton("♪ 音乐")
+        self.music_btn.clicked.connect(self._toggle_music)
+        onboard.addWidget(self.music_btn)
         self.lang_btn = QPushButton("EN")
         self.lang_btn.clicked.connect(self._toggle_lang)
         onboard.addWidget(self.lang_btn)
@@ -729,6 +768,7 @@ class MainWindow(QMainWindow):
         body = QHBoxLayout()
         body.setSpacing(14)
         spine = QLabel("\n".join("书成紫薇动律定凤凰训"))
+        self.spine_label = spine
         spine.setAlignment(Qt.AlignCenter)
         spine.setStyleSheet(
             f"color: {INK}; font-size: 20pt; font-weight: bold;"
@@ -769,10 +809,16 @@ class MainWindow(QMainWindow):
         foot = QHBoxLayout()
         foot.setSpacing(6)
         foot.addWidget(self._reg_i18n(QLabel(), "choose_char"))
-        for _name in ("菩提老祖", "悟空"):
-            _b = QPushButton(_name)
-            _b.clicked.connect(lambda _c=False, n=_name: self._choose_character(n))
-            foot.addWidget(_b)
+        self.home_name_edit = QLineEdit()
+        self.home_name_edit.setPlaceholderText(self._t("name_placeholder"))
+        self.home_name_edit.setMaximumWidth(150)
+        self.home_name_edit.returnPressed.connect(
+            lambda: self._set_player_name(self.home_name_edit))
+        foot.addWidget(self.home_name_edit)
+        _name_btn = self._reg_i18n(QPushButton(), "set_name")
+        _name_btn.clicked.connect(
+            lambda: self._set_player_name(self.home_name_edit))
+        foot.addWidget(_name_btn)
         _map_btn = self._reg_i18n(QPushButton(), "level1")
         _map_btn.clicked.connect(lambda: self._show_play("mainline"))
         foot.addWidget(_map_btn)
@@ -781,7 +827,8 @@ class MainWindow(QMainWindow):
         self.home_model_btn.clicked.connect(
             lambda: self.stack.setCurrentWidget(self.page_model))
         foot.addWidget(self.home_model_btn)
-        ver = QLabel(f"小世界 {VERSION} · 一页经")
+        ver = QLabel(f"小世界 {VERSION} · 星对石")
+        self.ver_label = ver
         ver.setStyleSheet(f"color: {INK_SOFT};")
         foot.addWidget(ver)
         layout.addLayout(foot)
@@ -799,7 +846,7 @@ class MainWindow(QMainWindow):
             return
         st = self._mainline_state()
         v = self._v22_state()
-        if st.character:
+        if st.player_name:
             v.advance_onboard(1)
         if self.game is not None:
             v.advance_onboard(2)
@@ -813,8 +860,11 @@ class MainWindow(QMainWindow):
 
     def _onboard_go(self, step):
         if step == 0:
-            self._set_status("在页脚选菩提老祖或悟空。" if self._lang()=="zh"
-                             else "Pick a character in the footer.")
+            self._set_status("在页脚给自己起个名字，封号紫薇。"
+                             if self._lang() == "zh"
+                             else "Name yourself in the footer; your title is Ziwei.")
+            if hasattr(self, "home_name_edit"):
+                self.home_name_edit.setFocus()
         elif step == 1:
             self.stack.setCurrentWidget(self.page_model)
         else:
@@ -826,49 +876,73 @@ class MainWindow(QMainWindow):
             return
         st = self._mainline_state()
         cur_era = ml.era_of(st.current_level())
+        if getattr(self, "_music", None) is not None:
+            self._music.play_era(cur_era)
+        self.level_road.lang = self._lang()
+        self.level_road.update()
+        for _i, era in enumerate(ml.ERAS):
+            self.era_seals[era].setText(
+                ml.ERA_INFO_EN[_i][0][:4] + "\n" + ml.ERA_INFO_EN[_i][0][4:] if self._lang() == "en" else era)
+        if hasattr(self, "spine_label"):
+            self.spine_label.setText(
+                "\n".join(self._t("spine")) if self._lang() == "zh"
+                else "Book\nMoves\nZiwei\n·\nLaw\nTrains\nPhoenix")
+        if hasattr(self, "home_name_edit"):
+            self.home_name_edit.setPlaceholderText(
+                self._t("name_placeholder"))
+        if hasattr(self, "ver_label"):
+            self.ver_label.setText(
+                f"Omega World {VERSION} · Star & Stone"
+                if self._lang() == "en" else f"小世界 {VERSION} · 星对石")
+        _era_color = {e[0]: e[5] for e in ml.ERA_INFO}
         for era, seal in self.era_seals.items():
+            _c = _era_color[era]
             if era == cur_era:
                 seal.setStyleSheet(
-                    f"background: {VERMILION}; color: {CARD};"
+                    f"background: {_c};"
+                    f" color: {INK if era == '白阳' else CARD};"
                     f" border: 2px solid {VERMILION_DARK}; border-radius: 4px;"
                     " font-size: 14pt; font-weight: bold;")
             else:
                 seal.setStyleSheet(
-                    f"background: {PAPER_PANEL}; color: {DIM};"
-                    f" border: 1px solid {BORDER}; border-radius: 4px;"
+                    f"background: {PAPER_PANEL};"
+                    f" color: {INK_SOFT if era == '白阳' else _c};"
+                    f" border: 1px solid {_c}; border-radius: 4px;"
                     " font-size: 14pt;")
-        self.level_road.set_current(st.current_level())
-        self.char_label.setText(
-            f"你是{st.character}" if st.character else "还没选角色")
+        self.level_road.set_current(st.current_level(), st.cleared)
+        self.char_label.setText(st.display_name(self._lang()))
+        if hasattr(self, "home_name_edit") and st.player_name \
+                and not self.home_name_edit.text():
+            self.home_name_edit.setText(st.player_name)
         if getattr(self, "_current_model", None):
-            self.home_model_btn.setText(f"同行者：{self._current_model_display} →")
+            self.home_model_btn.setText(
+                f"Companion: {self._current_model_display} →"
+                if self._lang() == "en"
+                else f"同行者：{self._current_model_display} →")
         self._refresh_doors()
         self._refresh_onboard()
 
     def _level_clicked(self, level):
-        if level == 1:
-            self._show_play("mainline")
-        elif level == 2:
-            self._door_walk()
-        elif level in v22mod.LEVELS_3_9:
-            self._show_play("mainline")
-            spec = v22mod.LEVELS_3_9[level]
-            self._set_status(f"第{level}关「{spec['title']}」：{spec['goal']}")
-        else:
-            self._set_status(f"第{level}关还没开，先走前面的关。")
+        self._selected_level = int(level)
+        self._show_play("mainline")
+        _info = ml.level_info(level, self._lang())
+        self._set_status(
+            f"Level {level} · {_info['place']} “{_info['title']}”"
+            if self._lang() == "en" else
+            f"第{level}关 · {_info['place']}「{_info['title']}」")
 
     def _door_walk(self):
         # 还没选同行者就先去选；选过直接进世界。
         if self.game is None:
             self.stack.setCurrentWidget(self.page_model)
-            self._set_status("先选一个同行者，再走一程。")
+            self._set_status("Pick a companion first, then walk." if self._lang() == "en" else "先选一个同行者，再走一程。")
         else:
             self._show_play("ask")
 
     def _door_witness(self):
         if self.game is None:
             self.stack.setCurrentWidget(self.page_model)
-            self._set_status("先选一个同行者，再看同行见证。")
+            self._set_status("Pick a companion first, then witness." if self._lang() == "en" else "先选一个同行者，再看同行见证。")
         else:
             self._show_play("exam")
 
@@ -889,30 +963,161 @@ class MainWindow(QMainWindow):
         self._refresh_mainline_page()
         self._refresh_home()
 
+    def _set_player_name(self, edit):
+        st = self._mainline_state()
+        name = st.set_player_name(edit.text())
+        if name:
+            self._v22_state().advance_onboard(1)
+            self._set_status(
+                f"{name}, titled Ziwei. The stone is a fallen star; "
+                "the star is the stone returned."
+                if self._lang() == "en" else
+                f"{name}，封号紫薇。石是下凡的星，星是归位的石。")
+        self._refresh_mainline_page()
+        self._refresh_home()
+
     def _build_mainline_page(self):
+        """v24 主线地图（按 html 稿）：星对石开场、双进度、三纪卡片
+        81 节点、关卡详情（地点/剧情/抉择/纪末补字/81 心得）；
+        接模型小关、3-9 关与尘经济保留在页尾。"""
         page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(4, 4, 4, 4)
-        self.mainline_text = QPlainTextEdit()
-        self.mainline_text.setReadOnly(True)
-        layout.addWidget(self.mainline_text, 1)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        inner = QWidget()
+        layout = QVBoxLayout(inner)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setSpacing(8)
+        intro = QLabel(ml.INTRO_VERSE + chr(10) + ml.INTRO_LINE +
+                       "书成紫薇动，律定凤凰训，参悟大品天仙诀。")
+        self.mainline_intro = intro
+        intro.setAlignment(Qt.AlignCenter)
+        intro.setStyleSheet(f"color: {INK}; font-size: 13pt;")
+        layout.addWidget(intro)
+        # 命名行
+        name_row = QHBoxLayout()
+        self.mainline_name_label = QLabel("")
+        self.mainline_name_label.setStyleSheet(
+            f"color: {VERMILION}; font-weight: bold; font-size: 12pt;")
+        name_row.addWidget(self.mainline_name_label)
+        self.mainline_name_edit = QLineEdit()
+        self.mainline_name_edit.setPlaceholderText(
+            self._t("name_placeholder"))
+        self.mainline_name_edit.setMaximumWidth(180)
+        self.mainline_name_edit.returnPressed.connect(
+            lambda: self._set_player_name(self.mainline_name_edit))
+        name_row.addWidget(self.mainline_name_edit)
+        _nb = self._reg_i18n(QPushButton(), "set_name")
+        _nb.clicked.connect(
+            lambda: self._set_player_name(self.mainline_name_edit))
+        name_row.addWidget(_nb)
+        name_row.addStretch(1)
+        self.mainline_prog_label = QLabel("")
+        self.mainline_prog_label.setStyleSheet(f"color: {INK_SOFT};")
+        name_row.addWidget(self.mainline_prog_label)
+        layout.addLayout(name_row)
+        # 双进度：书 / 律
+        for attr, label in (("book", "书 · 书成紫薇动（诀字）"),
+                            ("law", "律 · 律定凤凰训（抉择）")):
+            r = QHBoxLayout()
+            lab = QLabel(label)
+            setattr(self, f"mainline_{attr}_bar_label", lab)
+            lab.setMinimumWidth(190)
+            r.addWidget(lab)
+            bar = QProgressBar()
+            bar.setTextVisible(True)
+            bar.setAlignment(Qt.AlignCenter)
+            r.addWidget(bar, 1)
+            layout.addLayout(r)
+            setattr(self, f"mainline_{attr}_bar", bar)
+        self.mainline_tally_label = QLabel("")
+        self.mainline_tally_label.setStyleSheet(f"color: {INK_SOFT};")
+        layout.addWidget(self.mainline_tally_label)
+        # 关卡详情
+        detail = QFrame()
+        detail.setObjectName("levelDetail")
+        detail.setStyleSheet(
+            f"QFrame#levelDetail {{ background: {CARD};"
+            f" border: 1px solid {BORDER}; border-radius: 6px; }}")
+        detail.setMaximumHeight(230)
+        dl = QVBoxLayout(detail)
+        self.level_place_label = QLabel("")
+        self.level_place_label.setStyleSheet(
+            f"color: {VERMILION}; letter-spacing: 2px;")
+        self.level_place_label.setAlignment(Qt.AlignCenter)
+        dl.addWidget(self.level_place_label)
+        self.level_title_label = QLabel("")
+        self.level_title_label.setAlignment(Qt.AlignCenter)
+        self.level_title_label.setStyleSheet(
+            "font-size: 16pt; font-weight: bold;")
+        dl.addWidget(self.level_title_label)
+        self.level_story_label = QLabel("")
+        self.level_story_label.setAlignment(Qt.AlignCenter)
+        self.level_story_label.setWordWrap(True)
+        self.level_story_label.setStyleSheet("font-size: 12pt;")
+        dl.addWidget(self.level_story_label)
+        self.level_btn_row = QHBoxLayout()
+        dl.addLayout(self.level_btn_row)
+        self.level_result_label = QLabel("")
+        self.level_result_label.setAlignment(Qt.AlignCenter)
+        self.level_result_label.setWordWrap(True)
+        self.level_result_label.setStyleSheet(f"color: {INK_SOFT};")
+        dl.addWidget(self.level_result_label)
+        layout.addWidget(detail)
+        # 三纪卡片 + 81 节点
+        self.level_node_btns = {}
+        self.era_head_labels = []
+        for name, when, mend, lo, hi, color, boss in ml.ERA_INFO:
+            head = QLabel(f"{name} · {when} · {mend}　第 {lo}–{hi} 关"
+                          + ("　（纪末补字）" if name != "白阳"
+                             else "　（80 纪末补字 · 81 北极星）"))
+            self.era_head_labels.append(head)
+            head.setStyleSheet(
+                f"color: {INK if name == '白阳' else color};"
+                f" border-left: 6px solid {color}; padding-left: 8px;"
+                " font-size: 13pt; font-weight: bold;")
+            layout.addWidget(head)
+            grid = QGridLayout()
+            grid.setSpacing(6)
+            for lv in range(lo, hi + 1):
+                b = QPushButton(str(lv))
+                b.setFixedHeight(36)
+                _info = ml.level_info(lv)
+                b.setToolTip(f"{_info['place']} · {_info['title']}")
+                b.clicked.connect(
+                    lambda _c=False, l=lv: self._select_level(l))
+                grid.addWidget(b, (lv - lo) // 9, (lv - lo) % 9)
+                self.level_node_btns[lv] = b
+            layout.addLayout(grid)
+        # 书末空缺框
+        self.mainline_book_label = QLabel("")
+        self.mainline_book_label.setWordWrap(True)
+        self.mainline_book_label.setAlignment(Qt.AlignCenter)
+        self.mainline_book_label.setStyleSheet(
+            f"color: {VERMILION}; font-size: 13pt; letter-spacing: 3px;")
+        layout.addWidget(self._reg_i18n(QLabel(), "book_full"))
+        layout.addWidget(self.mainline_book_label)
+        # 保留：接模型小关 + 走一程
         row = QHBoxLayout()
-        row.addWidget(QLabel("第一关接模型（自设，接上点一下记一分）："))
+        row.addWidget(self._reg_i18n(QLabel(), "connect_side"))
+        self.level1_btns = {}
         for src in ml.LEVEL1_SOURCES:
             b = QPushButton(src)
             b.clicked.connect(lambda _c=False, s=src: self._toggle_level1(s))
             row.addWidget(b)
-        layout.addLayout(row)
-        row2 = QHBoxLayout()
-        for name in ("菩提老祖", "悟空"):
-            b = QPushButton(f"选{name}")
-            b.clicked.connect(lambda _c=False, n=name: self._choose_character(n))
-            row2.addWidget(b)
-        go2 = QPushButton("第二关：自动跑（走一程）")
+            self.level1_btns[src] = b
+        go2 = self._reg_i18n(QPushButton(), "walk_auto")
         go2.clicked.connect(lambda: self._show_play("ask"))
-        row2.addWidget(go2)
-        layout.addLayout(row2)
-        # v22 P2：第3-9关目标/进度/领取（复用现有系统，尘经济串联）
+        row.addWidget(go2)
+        row.addStretch(1)
+        layout.addLayout(row)
+        guard = QLabel("把关：" + "；".join(ml.GUARD_LINES) + "。")
+        self.guard_label = guard
+        guard.setStyleSheet(f"color: {INK_SOFT};")
+        guard.setWordWrap(True)
+        layout.addWidget(guard)
+        # 保留：v22 第 3-9 关目标/进度/领取（尘经济）
         self.level_rows = {}
         for lv in sorted(v22mod.LEVELS_3_9):
             spec = v22mod.LEVELS_3_9[lv]
@@ -931,46 +1136,351 @@ class MainWindow(QMainWindow):
         self.econ_label = QLabel("")
         self.econ_label.setWordWrap(True)
         layout.addWidget(self.econ_label)
+        scroll.setWidget(inner)
+        outer.addWidget(scroll)
+        self._selected_level = None
+        self._boss_state = None
+        self._level_result = ("", None)
+        QTimer.singleShot(0, self._refresh_mainline_page)
         return page
+
+    def _select_level(self, level):
+        self._selected_level = int(level)
+        self._boss_state = None
+        self._refresh_mainline_page()
+
+    def _clear_level_btns(self):
+        while self.level_btn_row.count():
+            item = self.level_btn_row.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+    def _render_level_detail(self, st):
+        lv = self._selected_level or st.current_level()
+        en = self._lang() == "en"
+        info = ml.level_info(lv, self._lang())
+        era_name, _w, mend, _lo, _hi, color, _b = ml.ERA_INFO[ml.era_index(lv)]
+        if en:
+            _en_name, _en_when, mend = ml.ERA_INFO_EN[ml.era_index(lv)]
+            era_name = _en_name
+        kind = (("Era Boss · fill characters" if en else "纪末补字")
+                if info["boss"] else
+                ("The End · reflection" if en else "终点 · 心得")
+                if lv == 81 else mend)
+        self.level_place_label.setText(
+            f"{era_name} · {info['place']} · Level {lv} · {kind}" if en
+            else f"{era_name} · {info['place']} · 第 {lv} 关 · {kind}")
+        self.level_place_label.setStyleSheet(
+            f"color: {INK_SOFT if era_name == '白阳' else color};"
+            " letter-spacing: 2px; font-weight: bold;")
+        self.level_title_label.setText(info["title"])
+        self.level_story_label.setText(info["story"])
+        self._clear_level_btns()
+        result, result_lv = getattr(self, "_level_result", ("", None))
+        self.level_result_label.setText(result if result_lv == lv else "")
+        if not st.is_open(lv):
+            self.level_result_label.setText(
+                "Not reached yet. Walk the earlier levels and the road "
+                "lights up, one by one." if en else
+                "还没走到这一关。先走前面的关，路会一关关亮起来。")
+            return
+        if lv == 81:
+            if lv in st.cleared:
+                self.level_result_label.setText(
+                    (f"The brightest star. Characters {len(st.got_chars)}/109. "
+                     + (f"Carved on the stone: {st.final_text}"
+                        if st.final_text
+                        else "Reflection left blank; the light is dimmer."))
+                    if en else
+                    f"最亮的星。已得字 {len(st.got_chars)}/109。"
+                    + (f"心得已刻在石上：{st.final_text}" if st.final_text
+                       else "心得留空，星光略暗。"))
+                return
+            edit = QLineEdit()
+            edit.setPlaceholderText(
+                "Who are you? Write your reflection — blank is fine"
+                if en else "你是谁？写下心得，留空也可以")
+            edit.setMinimumWidth(320)
+            self.level_btn_row.addWidget(edit)
+            for starter in (("What I learned is", "The hardest level was",
+                             "To the next stone I say:") if en else
+                            ("我学到的是", "最难的一关是",
+                             "我想对下一个石头说：")):
+                sb = QPushButton(starter + "…")
+                sb.clicked.connect(
+                    lambda _c=False, t=starter, e=edit: e.setText(t + e.text()))
+                self.level_btn_row.addWidget(sb)
+            fb = QPushButton("Carve it on the stone" if en else "刻在石上")
+            fb.setObjectName("autoBtn")
+            fb.clicked.connect(lambda: self._finish_final(edit))
+            self.level_btn_row.addWidget(fb)
+            return
+        if info["boss"]:
+            self._render_boss(st, lv)
+            return
+        chosen = st.choices.get(str(lv))
+        for i, label in enumerate(info["options"]):
+            b = QPushButton(("✓ " if chosen == i else "") + label)
+            if i == 0:
+                b.setObjectName("autoBtn")
+            b.clicked.connect(
+                lambda _c=False, l=lv, k=i: self._choose_level_option(l, k))
+            self.level_btn_row.addWidget(b)
+        if lv in st.cleared and result_lv != lv:
+            chars = ml.level_chars(lv)
+            self.level_result_label.setText(
+                ("Level cleared." + (f" Into the Book: {chars}." if chars else ""))
+                if en else
+                "这一关走过了。" + (f"书上落下：{chars}。" if chars else ""))
+
+    def _render_boss(self, st, lv):
+        era = ml.BOSS_LEVELS[lv]
+        en = self._lang() == "en"
+        if lv in st.cleared:
+            self.level_result_label.setText(
+                "Characters complete; the Book's blanks are lit." if en
+                else "补字完成，书末的空缺被点亮。")
+            return
+        bs = self._boss_state
+        if not bs or bs["level"] != lv:
+            bs = self._boss_state = {"level": lv, "era": era, "k": 0,
+                                     "filled": set()}
+        a, bnd = ml.ERA_CHAR_RANGE[era]
+        blanks = ml.BOSS_BLANKS[era]
+        seg = "".join(
+            (ml.FULL_TEXT[i] if i in bs["filled"] else "□")
+            if i in blanks else ml.FULL_TEXT[i]
+            for i in range(a, bnd))
+        self.level_story_label.setText(
+            ("Characters are missing from the Formula. Pick the right one."
+             if en else "诀文中缺了几个字，选出正确的那一个。")
+            + chr(10) + seg)
+        if bs["k"] >= len(blanks):
+            return
+        target = blanks[bs["k"]]
+        correct = ml.FULL_TEXT[target]
+        pool = [c for c in dict.fromkeys(ml.FULL_TEXT) if c != correct]
+        rng = random.Random(lv * 100 + bs["k"])
+        picks = [correct] + rng.sample(pool, 3)
+        rng.shuffle(picks)
+        for c in picks:
+            b = QPushButton(c)
+            b.setFixedSize(52, 52)
+            b.setStyleSheet("font-size: 18pt;")
+            b.clicked.connect(
+                lambda _c=False, ch=c, ok=correct, t=target:
+                self._boss_pick(ch, ok, t))
+            self.level_btn_row.addWidget(b)
+
+    def _boss_pick(self, ch, correct, target):
+        bs = self._boss_state
+        if not bs:
+            return
+        if ch != correct:
+            self.level_result_label.setText(
+                "Not that one. Think again." if self._lang() == "en"
+                else "不是这个，再想想。")
+            return
+        bs["filled"].add(target)
+        bs["k"] += 1
+        lv = bs["level"]
+        if bs["k"] >= len(ml.BOSS_BLANKS[bs["era"]]):
+            res = self._mainline_state().complete_boss(lv)
+            self._boss_state = None
+            self._level_result = (
+                (f"Complete — the blanks are lit: {res['chars']}."
+                 if self._lang() == "en" else
+                 f"补字完成，书末的空缺被点亮：{res['chars']}。"), lv)
+            self._refresh_mainline_page()
+            self._refresh_home()
+        else:
+            self._level_result = (
+                ("Correct." if self._lang() == "en" else "对。"), lv)
+            self._refresh_mainline_page()
+
+    def _choose_level_option(self, lv, idx):
+        st = self._mainline_state()
+        res = st.choose(lv, idx)
+        if res:
+            en = self._lang() == "en"
+            picked = (ml.level_info(lv, "en")["options"][idx] if en
+                      else res["picked"])
+            txt = (f"You chose “{picked}”." if en
+                   else f"你选择了“{res['picked']}”。")
+            if res["first"] and res["chars"]:
+                txt += (f" Into the Book: {res['chars']}." if en
+                        else f" 书上落下：{res['chars']}。")
+            if res["first"]:
+                _tag = (ml.TAG_NAMES_EN if en else ml.TAG_NAMES)[res["tag"]]
+                txt += (f" Law: {_tag} +1." if en
+                        else f" 律：{_tag} +1。")
+            self._level_result = (txt, lv)
+            self._selected_level = min(81, lv + 1) if res["first"] else lv
+            if res["first"]:
+                self._level_result = (
+                    txt + (f" Next: Level {lv + 1}." if en
+                           else f" 下一关：第 {lv + 1} 关。"), lv + 1)
+        self._refresh_mainline_page()
+        self._refresh_home()
+
+    def _finish_final(self, edit):
+        st = self._mainline_state()
+        res = st.finish_final(edit.text())
+        if res:
+            self._level_result = (
+                (f"The stone returns, the brightest star. "
+                 f"Characters {res['got']}/109."
+                 if self._lang() == "en" else
+                 f"石头归位，成为最亮的星。已得字 {res['got']}/109。"), 81)
+        self._refresh_mainline_page()
+        self._refresh_home()
 
     def _claim_level(self, level):
         g = self.game.gacha if self.game else None
         ok, dust, keys = self._v22_state().claim_level(level, self._stats(), g)
         if ok:
-            self._log(f"第{level}关过关：得尘 +{dust}"
-                      + (f"，钥匙 +{keys}" if keys else "") + "。")
+            self._log(
+                (f"Level {level} cleared: +{dust} dust"
+                 + (f", +{keys} key(s)" if keys else "") + ".")
+                if self._lang() == "en" else
+                f"第{level}关过关：得尘 +{dust}"
+                + (f"，钥匙 +{keys}" if keys else "") + "。")
             self._refresh_world()
         else:
-            self._set_status("还没达标，或已经领过了。")
+            self._set_status(
+                "Not met yet, or already claimed."
+                if self._lang() == "en" else "还没达标，或已经领过了。")
         self._refresh_mainline_page()
         self._refresh_home()
 
     def _toggle_level1(self, source):
         st = self._mainline_state()
         score = st.toggle_level1(source)
-        self._set_status(f"第一关 {score} 分" + ("，过关，第二关自动跑开着。" if st.level1_passed() else "。"))
+        if self._lang() == "en":
+            self._set_status(
+                f"Level 1: {score} point(s)"
+                + (" — passed; auto-run is open." if st.level1_passed()
+                   else "."))
+        else:
+            self._set_status(f"第一关 {score} 分" + ("，过关，第二关自动跑开着。" if st.level1_passed() else "。"))
         self._refresh_mainline_page()
         self._refresh_home()
 
     def _refresh_mainline_page(self):
-        if hasattr(self, "mainline_text"):
-            self.mainline_text.setPlainText(ml.map_text(self._mainline_state()))
+        if not hasattr(self, "level_node_btns"):
+            return
+        st = self._mainline_state()
+        en = self._lang() == "en"
+        if hasattr(self, "mainline_intro"):
+            self.mainline_intro.setText(
+                ml.INTRO_VERSE + chr(10) + ml.INTRO_LINE_EN + chr(10)
+                + self._t("intro_line") if en else
+                ml.INTRO_VERSE + chr(10) + ml.INTRO_LINE
+                + "书成紫薇动，律定凤凰训，参悟大品天仙诀。")
+        if hasattr(self, "mainline_name_edit"):
+            self.mainline_name_edit.setPlaceholderText(
+                self._t("name_placeholder"))
+        for _attr, _key in (("book", "book_bar"), ("law", "law_bar")):
+            _lab = getattr(self, f"mainline_{_attr}_bar_label", None)
+            if _lab is not None:
+                _lab.setText(self._t(_key))
+        for _i, _head in enumerate(getattr(self, "era_head_labels", [])):
+            _name, _when, _mend, _lo, _hi, _c, _b = ml.ERA_INFO[_i]
+            if en:
+                _en, _ew, _em = ml.ERA_INFO_EN[_i]
+                _head.setText(
+                    f"{_en} · {_ew} · {_em}  Levels {_lo}–{_hi}"
+                    + ("  (80: fill characters · 81: North Star)"
+                       if _name == "白阳" else "  (era Boss: fill characters)"))
+            else:
+                _head.setText(
+                    f"{_name} · {_when} · {_mend}　第 {_lo}–{_hi} 关"
+                    + ("　（纪末补字）" if _name != "白阳"
+                       else "　（80 纪末补字 · 81 北极星）"))
+        for _lv, _btn in self.level_node_btns.items():
+            _info = ml.level_info(_lv, self._lang())
+            _btn.setToolTip(f"{_info['place']} · {_info['title']}")
+        for _src, _btn in getattr(self, "level1_btns", {}).items():
+            _btn.setText(ml.LEVEL1_SOURCES_EN[_src] if en else _src)
+        if hasattr(self, "guard_label"):
+            self.guard_label.setText(
+                self._t("guard_prefix")
+                + ("; ".join(ml.GUARD_LINES_EN) + "." if en
+                   else "；".join(ml.GUARD_LINES) + "。"))
+        self.mainline_name_label.setText(st.display_name(self._lang()))
+        if st.player_name and not self.mainline_name_edit.text():
+            self.mainline_name_edit.setText(st.player_name)
+        got, total = st.book_progress()
+        law, law_total = st.law_progress()
+        self.mainline_prog_label.setText(
+            f"Cleared {len(st.cleared)} / 81 levels" if en
+            else f"已通过 {len(st.cleared)} / 81 关")
+        self.mainline_book_bar.setRange(0, total)
+        self.mainline_book_bar.setValue(got)
+        self.mainline_book_bar.setFormat(
+            f"Book {got} / {total}" if en else f"书 {got} / {total} 字")
+        self.mainline_law_bar.setRange(0, law_total)
+        self.mainline_law_bar.setValue(law)
+        self.mainline_law_bar.setFormat(
+            f"Law {law} / {law_total}" if en else f"律 {law} / {law_total}")
+        self.mainline_tally_label.setText(
+            (f"Focus {st.tally['f']}  Luck {st.tally['l']}  "
+             f"Mystery {st.tally['m']}  ·  Models connected "
+             f"{st.level1_score()}") if en else
+            f"专注 {st.tally['f']}　幸运 {st.tally['l']}　"
+            f"神秘 {st.tally['m']}　·　接模型 {st.level1_score()} 分")
+        cur = st.current_level()
+        sel = self._selected_level or cur
+        for lv, b in self.level_node_btns.items():
+            color = ml.ERA_INFO[ml.era_index(lv)][5]
+            boss = lv in ml.BOSS_LEVELS
+            if lv in st.cleared:
+                style = (f"background: {color};"
+                         f" color: {INK if ml.era_of(lv) == '白阳' else '#fff'};"
+                         f" border: 1px solid {color}; border-radius: 6px;")
+            elif lv == cur:
+                style = (f"background: {CARD}; color: {INK};"
+                         f" border: 2px solid {VERMILION};"
+                         " border-radius: 6px; font-weight: bold;")
+            elif st.is_open(lv):
+                style = (f"background: #f1eee8; color: {INK};"
+                         f" border: 1px solid {color}; border-radius: 6px;")
+            else:
+                style = (f"background: {PAPER}; color: #bbb;"
+                         f" border: 1px solid {BORDER}; border-radius: 6px;")
+            if boss and lv not in st.cleared:
+                style += f" border: 1px solid {VERMILION};"
+            if lv == sel:
+                style += f" border: 2px solid {INK};"
+            b.setStyleSheet(style)
+        self.mainline_book_label.setText(st.book_text())
+        self._render_level_detail(st)
         if hasattr(self, "level_rows"):
             stats = self._stats(); v = self._v22_state()
             for lv, (lab, claim) in self.level_rows.items():
                 spec = v22mod.LEVELS_3_9[lv]
-                done, cur, need = v.level_status(lv, stats)
+                done, cur_n, need = v.level_status(lv, stats)
                 title = spec["title"] if self._lang() == "zh" else spec["title_en"]
                 goal = spec["goal"] if self._lang() == "zh" else spec["goal_en"]
-                state = self._t("cleared") if lv in v.claimed_levels else f"{cur}/{need}"
-                lab.setText(f"第{lv}关「{title}」{goal} · {state} · +{spec['dust']}尘")
+                state = self._t("cleared") if lv in v.claimed_levels else f"{cur_n}/{need}"
+                lab.setText(
+                    f"Level {lv} “{title}” {goal} · {state} · "
+                    f"+{spec['dust']} dust" if en else
+                    f"第{lv}关「{title}」{goal} · {state} · +{spec['dust']}尘")
                 claim.setEnabled(done and lv not in v.claimed_levels)
             g = self.game.gacha if self.game else None
             self.econ_label.setText(
                 f"{self._t('dust')} {g.dust if g else 0} · "
                 f"{self._t('keys')} {v.keys} · "
-                "考场+30尘 / 常驻每节奏+20尘 / Boss胜+50尘+钥匙 / "
-                f"{v22mod.PACK_COST_DUST}尘换1包（卡册页）")
+                + ("Witness +30 dust / resident tempo +20 / Boss win "
+                   "+50 + key / " if en else
+                   "考场+30尘 / 常驻每节奏+20尘 / Boss胜+50尘+钥匙 / ")
+                + (f"{v22mod.PACK_COST_DUST} dust = 1 pack (Cards)"
+                   if en else
+                   f"{v22mod.PACK_COST_DUST}尘换1包（卡册页）"))
 
     def _build_scripture_page(self):
         page = QWidget()
@@ -1005,7 +1515,7 @@ class MainWindow(QMainWindow):
         _st = self._mainline_state()
         _head = (f"【{ml.era_of(_st.current_level())}纪元 · 第{_st.current_level()}关"
                  f"「{ml.level_title(_st.current_level())}」"
-                 + (f" · {_st.character}" if _st.character else "") + "】")
+                 + (f" · {_st.display_name()}" if _st.player_name else "") + "】")
         import html as _html
         if entries:
             rows = []
@@ -1511,7 +2021,13 @@ class MainWindow(QMainWindow):
         b.setObjectName("backBtn")
         b.clicked.connect(self._show_kinds_page)
         row.addWidget(b)
-        t = QLabel(title)
+        _keys = {"抽卡": "title_album", "做视频": "title_video",
+                 "课程": "lessons", "世界日志": "world_log",
+                 "成绩单": "bench", "常驻游戏场": "resident",
+                 "同行见证": "witness", "空白经页": "scripture",
+                 "书成紫薇动，律定凤凰训": "title_mainline"}
+        t = (self._reg_i18n(QLabel(), _keys[title]) if title in _keys
+             else QLabel(title))
         t.setObjectName("titleBig")
         row.addWidget(t)
         row.addStretch(1)
@@ -2685,7 +3201,7 @@ class MainWindow(QMainWindow):
         _st = self._mainline_state()
         _head = (f"【{ml.era_of(_st.current_level())}纪元 · 第{_st.current_level()}关"
                  f"「{ml.level_title(_st.current_level())}」"
-                 + (f" · {_st.character}" if _st.character else "") + "】")
+                 + (f" · {_st.display_name()}" if _st.player_name else "") + "】")
         if entries:
             lines.append("经页留白（走过的人写下的）：")
             for e in entries[-12:]:
