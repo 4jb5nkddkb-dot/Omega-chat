@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+炼丹炉 · 一键训练小模型（游戏第 3 关 · 也可单独复制出去跑）
+====================================
+普通人用法：
+  1) 有文本文件：  python3 liandanlu.py --text 我的文章.txt --fire small
+  2) 直接粘贴：    python3 liandanlu.py          （粘贴文字，单独一行输入 END 结束）
+  3) 炼完试吃：    python3 liandanlu.py --load liandan_out/dan.npz --prompt "子曰"
+
+只需要 Python3 + numpy，不用显卡，自己电脑 CPU 就能跑。
+炉子自动做：切分段落、去重、留一成做验证（不参与训练，专看有没有真学会）、
+按火候预设训练、打印 loss 和生成样例、导出模型（dan.npz）+ 丹方记录。
+
+模型说明（老实话）：字符级小神经网络（上下文窗口 + 隐藏层），几十万到几百万参数。
+它学的是你喂的文字的用词和句式味道，不是知识问答；料越集中、越干净，味道越像。
+"""
+import argparse, hashlib, json, math, os, sys, time
+from collections import Counter
+
+import numpy as np
+
+FIRES = {
+    #          上下文  字向量  隐藏层  步数  批大小  学习率
+    "small":  dict(ctx=16, dim=64,  hid=512,  steps=800,  batch=64, lr=3e-3, label="小火（几分钟，尝个味）"),
+    "medium": dict(ctx=24, dim=96,  hid=768,  steps=1500, batch=64, lr=2e-3, label="中火（十几分钟，味道成形）"),
+    "large":  dict(ctx=24, dim=96,  hid=1024, steps=2500, batch=64, lr=1.5e-3, label="大火（半小时上下，慢炖）"),
+}
+FIRE_ALIAS = {"小火": "small", "中火": "medium", "大火": "large",
+              "small": "small", "medium": "medium", "large": "large"}
+UNK = "�"
+MAX_VOCAB = 4000
+
+
+# ---------------- 备料：切分 / 去重 / 留验证 ----------------
+def prepare(raw: str, seed: int):
+    paras = [p.strip() for p in raw.replace("\r\n", "\n").split("\n\n")]
+    paras = [p for p in paras if len(p) >= 2]
+    if len(paras) < 10:  # 没有空行分段就按行切
+        paras = [p.strip() for p in raw.splitlines() if len(p.strip()) >= 2]
+    seen, uniq, dup = set(), [], 0
+    for p in paras:
+        key = " ".join(p.split())
+        if key in seen:
+            dup += 1
+        else:
+            seen.add(key); uniq.append(p)
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(len(uniq))
+    if len(uniq) >= 10:
+        n_val = max(1, len(uniq) // 10)
+        val = [uniq[i] for i in order[:n_val]]
+        train = [uniq[i] for i in order[n_val:]]
+    else:  # 料太少：按字切，最后 10% 做验证
+        text = "\n\n".join(uniq)
+        cut = int(len(text) * 0.9)
+        train, val = [text[:cut]], [text[cut:]]
+    stats = dict(paras_in=len(paras), paras_dup_removed=dup,
+                 paras_train=len(train), paras_val=len(val))
+    return "\n\n".join(train), "\n\n".join(val), stats
+
+
+def build_vocab(text: str):
+    cnt = Counter(text)
+    chars = [c for c, _ in cnt.most_common(MAX_VOCAB - 1)]
+    vocab = [UNK] + chars
+    return vocab, {c: i for i, c in enumerate(vocab)}
+
+
+def encode(text, stoi):
+    return np.array([stoi.get(c, 0) for c in text], dtype=np.int32)
+
+
+# ---------------- 炉体：字符级小神经网络（纯 numpy） ----------------
+class Furnace:
+    def __init__(self, vocab_size, cfg, seed=7):
+        rng = np.random.default_rng(seed)
+        self.cfg = cfg
+        V, D, H, C = vocab_size, cfg["dim"], cfg["hid"], cfg["ctx"]
+        s = lambda *sh: (rng.standard_normal(sh) * 0.05).astype(np.float32)
+        self.p = {
+            "E":  s(V, D),
+            "W1": (rng.standard_normal((C * D, H)) * math.sqrt(2.0 / (C * D))).astype(np.float32),
+            "b1": np.zeros(H, dtype=np.float32),
+            # 输出层与字向量共享（tied）：先投回字向量维度再与字表比对，
+            # 省掉隐藏层×字表的大矩阵，CPU 快数倍，参数也小
+            "Wp": (rng.standard_normal((H, D)) * math.sqrt(2.0 / H)).astype(np.float32),
+            "b2": np.zeros(V, dtype=np.float32),
+        }
+        self.m = {k: np.zeros_like(v) for k, v in self.p.items()}
+        self.v = {k: np.zeros_like(v) for k, v in self.p.items()}
+        self.t = 0
+
+    @property
+    def n_params(self):
+        return int(sum(v.size for v in self.p.values()))
+
+    def _forward(self, X):
+        p = self.p
+        emb = p["E"][X].reshape(len(X), -1)
+        h = np.tanh(emb @ p["W1"] + p["b1"])
+        proj = h @ p["Wp"]
+        logits = proj @ p["E"].T + p["b2"]
+        return emb, h, proj, logits
+
+    @staticmethod
+    def _loss(logits, Y):
+        z = logits - logits.max(axis=1, keepdims=True)
+        logp = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
+        return float(-logp[np.arange(len(Y)), Y].mean()), np.exp(logp)
+
+    def train_step(self, X, Y, lr):
+        emb, h, proj, logits = self._forward(X)
+        loss, probs = self._loss(logits, Y)
+        B = len(Y)
+        dlogits = probs
+        dlogits[np.arange(B), Y] -= 1.0
+        dlogits /= B
+        grads = {}
+        grads["b2"] = dlogits.sum(axis=0)
+        dproj = dlogits @ self.p["E"]
+        grads["Wp"] = h.T @ dproj
+        dh = (dproj @ self.p["Wp"].T) * (1.0 - h * h)
+        grads["W1"] = emb.T @ dh
+        grads["b1"] = dh.sum(axis=0)
+        demb = (dh @ self.p["W1"].T).reshape(X.shape + (-1,))
+        grads["E"] = dlogits.T @ proj
+        np.add.at(grads["E"], X, demb)
+        # Adam
+        self.t += 1
+        for k in self.p:
+            g = grads[k].astype(np.float32)
+            self.m[k] = 0.9 * self.m[k] + 0.1 * g
+            self.v[k] = 0.999 * self.v[k] + 0.001 * g * g
+            mh = self.m[k] / (1 - 0.9 ** self.t)
+            vh = self.v[k] / (1 - 0.999 ** self.t)
+            self.p[k] -= (lr * mh / (np.sqrt(vh) + 1e-8)).astype(np.float32)
+        return loss
+
+    def eval_loss(self, data, batch=256, max_batches=20):
+        C = self.cfg["ctx"]
+        if len(data) <= C + 1:
+            return float("nan")
+        starts = np.linspace(0, len(data) - C - 1, min(max_batches * batch, len(data) - C - 1)).astype(int)
+        losses = []
+        for i in range(0, len(starts), batch):
+            idx = starts[i:i + batch]
+            X = np.stack([data[j:j + C] for j in idx])
+            Y = data[idx + C]
+            _, _, _, logits = self._forward(X)
+            losses.append(self._loss(logits, Y)[0] * len(idx))
+        return float(sum(losses) / len(starts))
+
+    def generate(self, vocab, stoi, prompt, n=120, temp=0.8, seed=None):
+        rng = np.random.default_rng(seed)
+        C = self.cfg["ctx"]
+        ids = [stoi.get(c, 0) for c in prompt] or [stoi.get(" ", 0)]
+        out = list(prompt)
+        for _ in range(n):
+            ctx = ([stoi.get("\n", 0)] * C + ids)[-C:]
+            _, _, _, logits = self._forward(np.array([ctx], dtype=np.int32))
+            z = logits[0].astype(np.float64) / max(temp, 1e-3)
+            z -= z.max()
+            probs = np.exp(z); probs /= probs.sum()
+            nxt = int(rng.choice(len(vocab), p=probs))
+            ids.append(nxt)
+            out.append(vocab[nxt])
+        return "".join(out)
+
+
+def save_dan(model, vocab, cfg, path):
+    np.savez(path, vocab=np.array(vocab), cfg=json.dumps(cfg), **model.p)
+
+
+def load_dan(path):
+    d = np.load(path, allow_pickle=False)
+    vocab = [str(c) for c in d["vocab"]]
+    cfg = json.loads(str(d["cfg"]))
+    model = Furnace(len(vocab), cfg)
+    for k in model.p:
+        model.p[k] = d[k].astype(np.float32)
+    return model, vocab, {c: i for i, c in enumerate(vocab)}, cfg
+
+
+
+class FurnaceStopped(Exception):
+    """玩家中途熄火。"""
+
+
+def train_furnace(raw, fire="small", out_dir="liandan_out", source="粘贴文本",
+                  prompt="", seed=7, steps=None, progress=None,
+                  should_stop=None):
+    """开炉炼一炉，返回丹方 dict。progress(step, total, train, val,
+    elapsed) 每约 1/50 步回调一次（界面画 loss 曲线用）；
+    should_stop() 返回 True 就熄火抛 FurnaceStopped，不出丹。
+    料太少/太重复抛 ValueError（人话）。"""
+    if len(raw.strip()) < 500:
+        raise ValueError("料太少了（不足 500 字），炼不出味道。"
+                         "至少给几千字，几万字更好。")
+    fire_key = FIRE_ALIAS.get(fire)
+    if not fire_key:
+        raise ValueError("火候只能选小火/中火/大火。")
+    cfg = dict(FIRES[fire_key])
+    if steps:
+        cfg["steps"] = int(steps)
+    t0 = time.time()
+    train_text, val_text, stats = prepare(raw, seed)
+    if len(train_text) < 2000:
+        raise ValueError(f"去重后只剩 {len(train_text)} 字训练料，太少或"
+                         "太重复，炼不出味道。换一份几千字以上、内容不"
+                         "重复的文字再来。")
+    vocab, stoi = build_vocab(train_text + val_text)
+    train_ids, val_ids = encode(train_text, stoi), encode(val_text, stoi)
+    if len(val_ids) <= cfg["ctx"] + 1 and len(train_ids) > cfg["ctx"] * 4:
+        cut = min(max(cfg["ctx"] * 4, len(train_ids) // 10),
+                  len(train_ids) // 2)
+        val_ids, train_ids = train_ids[-cut:], train_ids[:-cut]
+    model = Furnace(len(vocab), cfg, seed=seed)
+    prompt = prompt or train_text[:6].replace("\n", "")
+    val0 = model.eval_loss(val_ids)
+    rng = np.random.default_rng(seed)
+    C, B = cfg["ctx"], cfg["batch"]
+    curve, ema = [], None
+    report_every = max(1, cfg["steps"] // 50)
+    for step in range(1, cfg["steps"] + 1):
+        if should_stop is not None and should_stop():
+            raise FurnaceStopped(f"第 {step - 1} 步熄火，未出丹。")
+        idx = rng.integers(0, len(train_ids) - C - 1, size=B)
+        X = np.stack([train_ids[j:j + C] for j in idx])
+        Y = train_ids[idx + C]
+        lr = cfg["lr"] * (0.5 * (1 + math.cos(math.pi * step / cfg["steps"]))
+                          * 0.9 + 0.1)
+        loss = model.train_step(X, Y, lr)
+        ema = loss if ema is None else 0.95 * ema + 0.05 * loss
+        if step % report_every == 0 or step == 1 or step == cfg["steps"]:
+            val = model.eval_loss(val_ids)
+            curve.append(dict(step=step, train=round(float(ema), 4),
+                              val=round(val, 4)))
+            if progress is not None:
+                progress(step, cfg["steps"], float(ema), float(val),
+                         time.time() - t0)
+    sample = model.generate(vocab, stoi, prompt, n=200, seed=seed)
+    dur = time.time() - t0
+    os.makedirs(out_dir, exist_ok=True)
+    dan_path = os.path.join(out_dir, "dan.npz")
+    save_dan(model, vocab, cfg, dan_path)
+    recipe = dict(
+        source=source, raw_chars=len(raw),
+        raw_sha256=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+        **stats, train_chars=len(train_text), val_chars=len(val_text),
+        vocab_size=len(vocab), n_params=model.n_params,
+        fire=fire_key, cfg=cfg, duration_sec=round(dur, 1),
+        val_loss_before=round(val0, 4), loss_curve=curve,
+        sample_prompt=prompt, sample=sample, dan_path=dan_path,
+        note="字符级小模型，学的是用词句式味道，不是知识问答；验证集未参与训练。",
+    )
+    with open(os.path.join(out_dir, "danfang.json"), "w",
+              encoding="utf-8") as f:
+        json.dump(recipe, f, ensure_ascii=False, indent=2)
+    with open(os.path.join(out_dir, "danfang.md"), "w",
+              encoding="utf-8") as f:
+        f.write(f"# 丹方\n\n- 料：{source}，{len(raw):,} 字"
+                f"（sha256 {recipe['raw_sha256'][:12]}…）\n"
+                f"- 备料：{stats['paras_in']} 段，去重 "
+                f"{stats['paras_dup_removed']}，训练 {stats['paras_train']} "
+                f"段 / 验证 {stats['paras_val']} 段\n"
+                f"- 火候：{cfg['label']}，{cfg['steps']} 步，模型 "
+                f"{model.n_params:,} 参数\n"
+                f"- 用时：{dur:.0f} 秒；验证 loss {val0:.3f} → "
+                f"{curve[-1]['val']:.3f}\n"
+                f"- 样例（开头「{prompt}」）：\n\n> {sample}\n\n"
+                f"试吃：`python3 liandanlu.py --load {dan_path} "
+                f"--prompt \"你的开头\"`\n")
+    return recipe
+
+
+# ---------------- 开炉（命令行，一键复制粘贴也能跑） ----------------
+def main():
+    ap = argparse.ArgumentParser(description="炼丹炉：一键训练小模型")
+    ap.add_argument("--text", help="料：文本文件路径（不给就进入粘贴模式）")
+    ap.add_argument("--fire", default="small",
+                    help="火候：small/小火、medium/中火、large/大火")
+    ap.add_argument("--steps", type=int, help="覆盖预设步数（可选）")
+    ap.add_argument("--out", default="liandan_out",
+                    help="出丹目录（默认 liandan_out）")
+    ap.add_argument("--prompt", default="", help="生成样例的开头（可选）")
+    ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--load", help="试吃已炼好的丹：dan.npz 路径")
+    args = ap.parse_args()
+
+    if args.load:
+        model, vocab, stoi, cfg = load_dan(args.load)
+        prompt = args.prompt or "子曰"
+        print(model.generate(vocab, stoi, prompt, n=200, seed=args.seed))
+        return
+
+    if args.text:
+        with open(args.text, encoding="utf-8", errors="replace") as f:
+            raw = f.read()
+        source = os.path.basename(args.text)
+    else:
+        print("把要炼的文字粘贴进来，单独一行输入 END 结束：")
+        lines = []
+        for line in sys.stdin:
+            if line.strip() in ("END", "结束"):
+                break
+            lines.append(line)
+        raw = "".join(lines)
+        source = "粘贴文本"
+
+    def _prog(step, total, tr, va, el):
+        if step == 1 or step % max(1, total // 10) == 0 or step == total:
+            print(f"  第 {step}/{total} 步  训练 loss {tr:.3f}  "
+                  f"验证 loss {va:.3f}  已用 {el:.0f} 秒")
+
+    try:
+        r = train_furnace(raw, fire=args.fire, out_dir=args.out,
+                          source=source, prompt=args.prompt,
+                          seed=args.seed, steps=args.steps, progress=_prog)
+    except ValueError as e:
+        print(e)
+        sys.exit(1)
+    print(f"备料：{r['paras_in']} 段，去重 {r['paras_dup_removed']} 段，"
+          f"训练 {r['paras_train']} 段 / 验证 {r['paras_val']} 段"
+          "（验证不参与训练）")
+    print(f"字表 {r['vocab_size']} 字，模型 {r['n_params']:,} 参数，"
+          f"火候 {r['cfg']['label']}，{r['cfg']['steps']} 步")
+    print(f"\n出丹！用时 {r['duration_sec']:.0f} 秒。"
+          f"样例（开头「{r['sample_prompt']}」）：")
+    print(r["sample"])
+    print(f"\n丹在 {r['dan_path']}，丹方在 {args.out}/danfang.md")
+
+
+if __name__ == "__main__":
+    main()

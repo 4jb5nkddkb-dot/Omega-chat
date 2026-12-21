@@ -23,7 +23,7 @@ def test_starchart_brightness():
     w.set_progress(999, 999, "en")  # 越界钳制
     assert w._cleared == 81 and w._current == 81 and w.lang == "en"
     assert len(qt.StarChartWidget.BEIDOU) == 7
-    assert qt.VERSION == "v26"
+    assert qt.VERSION == "v27"
 
 
 if __name__ == "__main__":

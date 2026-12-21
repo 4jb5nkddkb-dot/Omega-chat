@@ -41,7 +41,9 @@ datas = [(str(GUI / "omega.toml"), "."),
          # v23 本地 agent 入口源码随包（本机调用，见 agent_entry.py 头注释）
          (str(GUI / "agent_entry.py"), "."),
          # v26 MCP 座位源码随包（本机 agent 标准工具接口，见 mcp_seat.py 头注释）
-         (str(GUI / "mcp_seat.py"), ".")]
+         (str(GUI / "mcp_seat.py"), "."),
+         # v27 炼丹炉源码随包（第3关；也可单独复制出去跑）
+         (str(GUI / "liandanlu.py"), ".")]
 # 水墨封面：正式 600x800（视觉锚）+ itch 横版（地图淡底）进 onedir 根；
 # gui/assets 是本地未追踪的底子图，有才带。
 for _cover in ("omega_cover_600x800.png", "omega_cover_itch_630x500.png"):
@@ -51,6 +53,9 @@ for _asset in ("cover_ink_600x800.png", "cover_ink_wide.png"):
     if (GUI / "assets" / _asset).is_file():
         datas.append((str(GUI / "assets" / _asset), "assets"))
 # 水墨环境乐（程序合成三纪变调，music.py 播放）：随包进 assets/
+# 炼丹炉内置样例料（论语节选，维基文库公版）：随包进 assets/
+if (GUI / "assets" / "sample_liao.txt").is_file():
+    datas.append((str(GUI / "assets" / "sample_liao.txt"), "assets"))
 for _track in ("music_qingyang.ogg", "music_hongyang.ogg",
                "music_baiyang.ogg", "music_qingyang.wav",
                "music_hongyang.wav", "music_baiyang.wav"):
@@ -102,7 +107,7 @@ a = Analysis(
                    "PIL.ImageEnhance",
                    "omega_cognitive_kernel_python",
                    "omega_cognitive_kernel_python.omega_cognitive_kernel_python",
-                   "agent_entry", "mcp_seat", "music", "PySide6.QtMultimedia"],
+                   "agent_entry", "mcp_seat", "liandanlu", "music", "PySide6.QtMultimedia"],
     hookspath=[],
     runtime_hooks=[],
     excludes=[],

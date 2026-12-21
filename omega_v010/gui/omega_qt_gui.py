@@ -9,6 +9,8 @@
 gacha_progress.json、dialog_log.jsonl）原样保留，老存档照常读；上次选
 的模型另记一个小文件 last_model.json（和 player_progress.json 同目录）。
 
+v27 炼丹炉进第 3 关：选料/选火候/后台炼丹/loss 曲线/收丹导出
+（liandanlu.py 同文件可单独复制出去跑）。
 v25 视觉锚点第一步：B 暗夜星图进开屏与主线页（紫薇垣环星/北斗连线，
 紫薇星亮度随已通关数变亮；画面是状态的镜子，叙事第一视觉第二）。
 v24 主线按设计稿重做：三纪青阳补地/红阳补人/白阳补天、
@@ -30,6 +32,7 @@ import math
 import os
 import random
 import re
+import shutil
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -73,10 +76,11 @@ import exam as ex  # 考场：同一张卷子，人机都考（paper-v1-24 / pap
 import kernel_exam_guard as keg  # Omega Cognitive Kernel v3.2+ 考场闭环护栏
 import v22 as v22mod  # v22 整改：双语/人话错误/3-9关/尘经济/分享卡
 import music as musicmod  # 水墨环境乐：三纪变调循环，静音持久化
+import liandanlu as ldl  # 炼丹炉（第3关）：一键训练小模型，纯 numpy
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v26"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v27"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -688,6 +692,80 @@ class StarChartWidget(QWidget):
         p.drawText(QRectF(16, h - 24, w - 32, 18), Qt.AlignRight, cap)
 
 
+
+class LossCurveWidget(QWidget):
+    """炼丹 loss 曲线：深蓝黑底（呼应暗夜星图），训练线朱砂、
+    验证线黛青，QPainter 程序绘制，无图片素材。"""
+
+    def __init__(self, height=170):
+        super().__init__()
+        self.setFixedHeight(height)
+        self._pts = []          # (step, train, val)
+        self._total = 0
+
+    def reset(self, total=0):
+        self._pts = []
+        self._total = int(total or 0)
+        self.update()
+
+    def add_point(self, step, train, val):
+        self._pts.append((int(step), float(train), float(val)))
+        self.update()
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        p.fillRect(0, 0, w, h, QColor("#101623"))
+        pad_l, pad_r, pad_t, pad_b = 44, 14, 14, 24
+        x0, x1 = pad_l, w - pad_r
+        y0, y1 = pad_t, h - pad_b
+        p.setPen(QPen(QColor(140, 160, 200, 90), 1))
+        p.drawRect(x0, y0, x1 - x0, y1 - y0)
+        p.setFont(QFont(FONT_UI, 9))
+        if len(self._pts) < 2:
+            p.setPen(QPen(QColor(190, 208, 248, 200)))
+            p.drawText(QRectF(0, 0, w, h), Qt.AlignCenter,
+                       "开炉后，这里画 loss 曲线（越低越学会）")
+            p.end()
+            return
+        vals = [v for _s, t, v in self._pts for v in (t, v)]
+        lo, hi = min(vals), max(vals)
+        if hi - lo < 0.5:
+            hi = lo + 0.5
+        total = max(self._total, self._pts[-1][0], 1)
+
+        def xy(step, val):
+            return (x0 + (x1 - x0) * step / total,
+                    y1 - (y1 - y0) * (val - lo) / (hi - lo))
+
+        for idx, color in ((1, QColor("#e0685a")), (2, QColor("#7fb2d9"))):
+            p.setPen(QPen(color, 2))
+            prev = None
+            for pt in self._pts:
+                cur = xy(pt[0], pt[idx])
+                if prev is not None:
+                    p.drawLine(QPointF(*prev), QPointF(*cur))
+                prev = cur
+            p.setBrush(QBrush(color))
+            p.drawEllipse(QPointF(*prev), 3, 3)
+            p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(190, 208, 248, 210)))
+        p.drawText(QRectF(4, y0 - 4, pad_l - 6, 16), Qt.AlignRight,
+                   f"{hi:.1f}")
+        p.drawText(QRectF(4, y1 - 12, pad_l - 6, 16), Qt.AlignRight,
+                   f"{lo:.1f}")
+        p.drawText(QRectF(x0, y1 + 4, 120, 16), Qt.AlignLeft, "步数 →")
+        last = self._pts[-1]
+        p.setPen(QPen(QColor("#e0685a")))
+        p.drawText(QRectF(x1 - 230, y0 + 2, 110, 16), Qt.AlignRight,
+                   f"训练 {last[1]:.3f}")
+        p.setPen(QPen(QColor("#7fb2d9")))
+        p.drawText(QRectF(x1 - 115, y0 + 2, 110, 16), Qt.AlignRight,
+                   f"验证 {last[2]:.3f}")
+        p.end()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, ckpt=None, data_dir=None, auto_load=False):
         super().__init__()
@@ -795,6 +873,8 @@ class MainWindow(QMainWindow):
         self._refresh_onboard()
         self._refresh_mainline_page()
         self._refresh_music_btn()
+        if hasattr(self, "furnace_title"):
+            self._refresh_furnace_lang()
         if hasattr(self, "lang_btn"):
             self.lang_btn.setText("EN" if self._lang() == "zh" else "中文")
 
@@ -1371,6 +1451,17 @@ class MainWindow(QMainWindow):
         if info["boss"]:
             self._render_boss(st, lv)
             return
+        if lv == 3:
+            self.level_story_label.setText(
+                info["story"] + ("\nThe furnace is here: feed it text, "
+                                 "train a small model of your own."
+                                 if en else
+                                 "\n碑后有炉：喂它文字，炼一个自己的小模型。"))
+            fb = QPushButton("Open the Furnace · Level 3" if en
+                             else "开炉炼丹 · 第3关")
+            fb.setObjectName("autoBtn")
+            fb.clicked.connect(lambda: self._show_play("furnace"))
+            self.level_btn_row.addWidget(fb)
         chosen = st.choices.get(str(lv))
         for i, label in enumerate(info["options"]):
             b = QPushButton(("✓ " if chosen == i else "") + label)
@@ -2163,6 +2254,8 @@ class MainWindow(QMainWindow):
                                          self._build_scripture_page()),
             "mainline": self._play_page("书成紫薇动，律定凤凰训",
                                         self._build_mainline_page()),
+            "furnace": self._play_page("炼丹炉 · 第3关",
+                                       self._build_furnace_page()),
         }
         for p in self.play_pages.values():
             self.play_stack.addWidget(p)
@@ -2398,6 +2491,338 @@ class MainWindow(QMainWindow):
                 self._auto_start()
             else:
                 self._set_status("自动玩未启动：没有找到桥接器。")
+
+    # ---- 炼丹炉（第3关）：选料/选火候/后台炼丹/收丹 ----
+    def _furnace_sample_path(self):
+        for cand in (HERE / "assets" / "sample_liao.txt",
+                     HERE / "_internal" / "assets" / "sample_liao.txt",
+                     Path(sys.executable).parent / "assets"
+                     / "sample_liao.txt",
+                     Path(sys.executable).parent / "_internal" / "assets"
+                     / "sample_liao.txt"):
+            if cand.is_file():
+                return cand
+        return None
+
+    def _build_furnace_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setSpacing(8)
+        self.furnace_title = QLabel("")
+        self.furnace_title.setAlignment(Qt.AlignCenter)
+        self.furnace_title.setStyleSheet(
+            f"color: {VERMILION}; font-size: 15pt; font-weight: bold;")
+        layout.addWidget(self.furnace_title)
+        self.furnace_intro = QLabel("")
+        self.furnace_intro.setWordWrap(True)
+        self.furnace_intro.setAlignment(Qt.AlignCenter)
+        self.furnace_intro.setStyleSheet(f"color: {INK_SOFT};")
+        layout.addWidget(self.furnace_intro)
+        # 选料
+        src_row = QHBoxLayout()
+        self.furnace_src_label = QLabel("")
+        src_row.addWidget(self.furnace_src_label)
+        self.furnace_sample_btn = QPushButton("")
+        self.furnace_sample_btn.clicked.connect(self._furnace_load_sample)
+        src_row.addWidget(self.furnace_sample_btn)
+        self.furnace_file_btn = QPushButton("")
+        self.furnace_file_btn.clicked.connect(self._furnace_load_file)
+        src_row.addWidget(self.furnace_file_btn)
+        self.furnace_liao_info = QLabel("")
+        self.furnace_liao_info.setStyleSheet(f"color: {INK_SOFT};")
+        src_row.addWidget(self.furnace_liao_info, 1)
+        layout.addLayout(src_row)
+        self.furnace_text = QPlainTextEdit()
+        self.furnace_text.setPlaceholderText("")
+        self.furnace_text.setMinimumHeight(110)
+        layout.addWidget(self.furnace_text, 1)
+        self._furnace_source = "粘贴文本"
+        # 选火候 + 开头
+        fire_row = QHBoxLayout()
+        self.furnace_fire_label = QLabel("")
+        fire_row.addWidget(self.furnace_fire_label)
+        self.furnace_fire_btns = {}
+        for key in ("small", "medium", "large"):
+            b = QPushButton(ldl.FIRES[key]["label"])
+            b.setCheckable(True)
+            b.clicked.connect(
+                lambda _c=False, k=key: self._furnace_pick_fire(k))
+            fire_row.addWidget(b)
+            self.furnace_fire_btns[key] = b
+        self._furnace_fire = "small"
+        self.furnace_fire_btns["small"].setChecked(True)
+        self.furnace_prompt_label = QLabel("")
+        fire_row.addWidget(self.furnace_prompt_label)
+        self.furnace_prompt = QLineEdit()
+        self.furnace_prompt.setMaximumWidth(150)
+        fire_row.addWidget(self.furnace_prompt)
+        fire_row.addStretch(1)
+        layout.addLayout(fire_row)
+        # 开炉/熄火/进度
+        run_row = QHBoxLayout()
+        self.furnace_start_btn = QPushButton("")
+        self.furnace_start_btn.setObjectName("autoBtn")
+        self.furnace_start_btn.clicked.connect(self._furnace_start)
+        run_row.addWidget(self.furnace_start_btn)
+        self.furnace_stop_btn = QPushButton("")
+        self.furnace_stop_btn.setEnabled(False)
+        self.furnace_stop_btn.clicked.connect(self._furnace_stop)
+        run_row.addWidget(self.furnace_stop_btn)
+        self.furnace_bar = QProgressBar()
+        self.furnace_bar.setRange(0, 100)
+        self.furnace_bar.setValue(0)
+        run_row.addWidget(self.furnace_bar, 1)
+        layout.addLayout(run_row)
+        self.furnace_status = QLabel("")
+        self.furnace_status.setWordWrap(True)
+        self.furnace_status.setStyleSheet(f"color: {INK_SOFT};")
+        layout.addWidget(self.furnace_status)
+        self.furnace_curve = LossCurveWidget()
+        layout.addWidget(self.furnace_curve)
+        # 收丹
+        dan_row = QHBoxLayout()
+        self.furnace_export_btn = QPushButton("")
+        self.furnace_export_btn.setEnabled(False)
+        self.furnace_export_btn.clicked.connect(self._furnace_export)
+        dan_row.addWidget(self.furnace_export_btn)
+        self.furnace_taste_btn = QPushButton("")
+        self.furnace_taste_btn.setEnabled(False)
+        self.furnace_taste_btn.clicked.connect(self._furnace_taste)
+        dan_row.addWidget(self.furnace_taste_btn)
+        self.furnace_dan_info = QLabel("")
+        self.furnace_dan_info.setStyleSheet(f"color: {INK_SOFT};")
+        dan_row.addWidget(self.furnace_dan_info, 1)
+        layout.addLayout(dan_row)
+        self.furnace_sample_out = QPlainTextEdit()
+        self.furnace_sample_out.setReadOnly(True)
+        self.furnace_sample_out.setMinimumHeight(70)
+        layout.addWidget(self.furnace_sample_out)
+        self._furnace_running = False
+        self._furnace_stop_flag = False
+        self._furnace_queue = []
+        self._furnace_result = None
+        self._refresh_furnace_lang()
+        return page
+
+    def _refresh_furnace_lang(self):
+        en = self._lang() == "en"
+        t = (lambda zh, en_: en_ if en else zh)
+        self.furnace_title.setText(t("炼丹炉 · 第3关",
+                                     "The Furnace · Level 3"))
+        self.furnace_intro.setText(t(
+            "普通人训练太专业，咱们造炉子：喂文字、选火候，"
+            "用你自己的电脑炼一个小模型。学的是用词句式的味道，"
+            "不是知识问答；料越集中干净，味道越像。",
+            "Feed it text, pick a fire, train a small model on your "
+            "own computer. It learns the flavour of the writing, "
+            "not facts."))
+        self.furnace_src_label.setText(t("选料：", "Material:"))
+        self.furnace_sample_btn.setText(t("内置样例（论语节选）",
+                                          "Built-in sample"))
+        self.furnace_file_btn.setText(t("选文本文件…", "Text file…"))
+        self.furnace_text.setPlaceholderText(t(
+            "或者把要炼的文字直接粘贴到这里（几千字以上，几万字更好）",
+            "Or paste your text here (a few thousand characters+)"))
+        self.furnace_fire_label.setText(t("火候：", "Fire:"))
+        self.furnace_prompt_label.setText(t("样例开头：", "Sample start:"))
+        self.furnace_start_btn.setText(t("开炉", "Light the furnace"))
+        self.furnace_stop_btn.setText(t("熄火", "Put it out"))
+        self.furnace_export_btn.setText(t("收丹：导出丹+丹方+炉子…",
+                                           "Export dan + recipe…"))
+        self.furnace_taste_btn.setText(t("试吃一口", "Taste it"))
+
+    def _furnace_pick_fire(self, key):
+        self._furnace_fire = key
+        for k, b in self.furnace_fire_btns.items():
+            b.setChecked(k == key)
+
+    def _furnace_set_liao(self, raw, source):
+        self.furnace_text.setPlainText(raw)
+        self._furnace_source = source
+        en = self._lang() == "en"
+        self.furnace_liao_info.setText(
+            f"{source} · {len(raw):,} chars" if en
+            else f"{source} · {len(raw):,} 字")
+
+    def _furnace_load_sample(self):
+        path = self._furnace_sample_path()
+        if path is None:
+            self.furnace_status.setText(
+                "内置样例没找到，粘贴或选文件也一样炼。"
+                if self._lang() != "en" else
+                "Built-in sample not found; paste or pick a file.")
+            return
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        self._furnace_set_liao(raw, "内置样例·论语节选（维基文库公版）")
+
+    def _furnace_load_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选要炼的文本文件", "",
+            "文本文件 (*.txt *.md);;所有文件 (*)")
+        if not path:
+            return
+        raw = Path(path).read_text(encoding="utf-8", errors="replace")
+        self._furnace_set_liao(raw, Path(path).name)
+
+    def _furnace_start(self):
+        if self._furnace_running:
+            return
+        raw = self.furnace_text.toPlainText()
+        en = self._lang() == "en"
+        if len(raw.strip()) < 500:
+            self.furnace_status.setText(
+                "料太少了（不足 500 字）。点内置样例，或粘贴几千字再开炉。"
+                if not en else
+                "Too little material (<500 chars). Load the sample "
+                "or paste a few thousand characters.")
+            return
+        fire = self._furnace_fire
+        total = ldl.FIRES[fire]["steps"]
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        out_dir = self._save_dir() / "liandan_out" / stamp
+        self._furnace_running = True
+        self._furnace_stop_flag = False
+        self._furnace_queue = []
+        self._furnace_result = None
+        self.furnace_start_btn.setEnabled(False)
+        self.furnace_stop_btn.setEnabled(True)
+        self.furnace_export_btn.setEnabled(False)
+        self.furnace_taste_btn.setEnabled(False)
+        self.furnace_curve.reset(total)
+        self.furnace_bar.setRange(0, total)
+        self.furnace_bar.setValue(0)
+        self.furnace_sample_out.setPlainText("")
+        self.furnace_status.setText(
+            f"开炉：{ldl.FIRES[fire]['label']}，{total} 步，"
+            "后台炼，界面不卡。" if not en else
+            f"Firing: {total} steps, training in background.")
+        prompt = self.furnace_prompt.text().strip()
+        source = self._furnace_source
+        queue = self._furnace_queue
+
+        def _prog(step, tot, tr, va, el):
+            queue.append((step, tot, tr, va, el))
+
+        def _run():
+            try:
+                r = ldl.train_furnace(
+                    raw, fire=fire, out_dir=str(out_dir), source=source,
+                    prompt=prompt, progress=_prog,
+                    should_stop=lambda: self._furnace_stop_flag)
+                queue.append(("done", r))
+            except ldl.FurnaceStopped as e:
+                queue.append(("stopped", str(e)))
+            except Exception as e:  # noqa: BLE001 - 带回界面人话显示
+                queue.append(("err", str(e)))
+
+        threading.Thread(target=_run, daemon=True).start()
+        QTimer.singleShot(200, self._furnace_poll)
+
+    def _furnace_stop(self):
+        self._furnace_stop_flag = True
+        self.furnace_stop_btn.setEnabled(False)
+
+    def _furnace_poll(self):
+        en = self._lang() == "en"
+        while self._furnace_queue:
+            item = self._furnace_queue.pop(0)
+            if item[0] in ("done", "stopped", "err"):
+                self._furnace_running = False
+                self.furnace_start_btn.setEnabled(True)
+                self.furnace_stop_btn.setEnabled(False)
+                if item[0] == "done":
+                    self._furnace_done(item[1])
+                elif item[0] == "stopped":
+                    self.furnace_status.setText(
+                        "熄火了，这一炉没出丹。料还在，改天再炼。"
+                        if not en else
+                        "Put out. No dan this time; material kept.")
+                else:
+                    self.furnace_status.setText(
+                        f"炼砸了：{item[1]}" if not en
+                        else f"Furnace failed: {item[1]}")
+                return
+            step, tot, tr, va, el = item
+            self.furnace_curve.add_point(step, tr, va)
+            self.furnace_bar.setValue(step)
+            self.furnace_status.setText(
+                f"第 {step}/{tot} 步 · 训练 loss {tr:.3f} · "
+                f"验证 loss {va:.3f} · 已用 {el:.0f} 秒" if not en else
+                f"Step {step}/{tot} · train {tr:.3f} · val {va:.3f} "
+                f"· {el:.0f}s")
+        if self._furnace_running:
+            QTimer.singleShot(200, self._furnace_poll)
+
+    def _furnace_done(self, r):
+        en = self._lang() == "en"
+        self._furnace_result = r
+        self.furnace_bar.setValue(self.furnace_bar.maximum())
+        self.furnace_export_btn.setEnabled(True)
+        self.furnace_taste_btn.setEnabled(True)
+        val_end = r["loss_curve"][-1]["val"] if r["loss_curve"] else 0
+        self.furnace_status.setText(
+            f"出丹！用时 {r['duration_sec']:.0f} 秒，验证 loss "
+            f"{r['val_loss_before']:.3f} → {val_end:.3f}，"
+            f"模型 {r['n_params']:,} 参数。" if not en else
+            f"Dan out! {r['duration_sec']:.0f}s, val loss "
+            f"{r['val_loss_before']:.3f} → {val_end:.3f}.")
+        self.furnace_dan_info.setText(
+            f"丹在 {r['dan_path']}" if not en
+            else f"Dan: {r['dan_path']}")
+        self.furnace_sample_out.setPlainText(
+            (f"样例（开头「{r['sample_prompt']}」）：\n" if not en
+             else f"Sample (start: {r['sample_prompt']}):\n")
+            + r["sample"])
+        # 炼成一炉 = 第3关过关（首次落字计律，规则代码定）
+        st = self._mainline_state()
+        if 3 not in st.cleared and st.is_open(3):
+            res = st.choose(3, 0)
+            if res and res["first"]:
+                self._level_result = (
+                    f"炼丹成丹，第3关过关。书上落下：{res['chars']}。"
+                    if not en else
+                    "Furnace done — Level 3 cleared.", 3)
+                self._refresh_mainline_page()
+                self._refresh_home()
+
+    def _furnace_export(self):
+        r = self._furnace_result
+        if not r:
+            return
+        dest = QFileDialog.getExistingDirectory(self, "收丹到哪个文件夹")
+        if not dest:
+            return
+        src_dir = Path(r["dan_path"]).parent
+        out = Path(dest) / "liandan_dan"
+        out.mkdir(parents=True, exist_ok=True)
+        for name in ("dan.npz", "danfang.md", "danfang.json"):
+            if (src_dir / name).is_file():
+                shutil.copy2(src_dir / name, out / name)
+        # 炉子本体一起带走：一键复制粘贴，自己的电脑接着炼
+        furnace_src = HERE / "liandanlu.py"
+        if furnace_src.is_file():
+            shutil.copy2(furnace_src, out / "liandanlu.py")
+        self.furnace_status.setText(
+            f"收丹完成：丹、丹方、炉子都在 {out}。"
+            "换台电脑装了 Python3+numpy 就能接着炼、试吃。"
+            if self._lang() != "en" else
+            f"Exported to {out} (dan, recipe, furnace).")
+
+    def _furnace_taste(self):
+        r = self._furnace_result
+        if not r:
+            return
+        prompt = (self.furnace_prompt.text().strip()
+                  or r["sample_prompt"])
+        try:
+            model, vocab, stoi, _cfg = ldl.load_dan(r["dan_path"])
+            text = model.generate(vocab, stoi, prompt, n=200)
+        except Exception as e:  # noqa: BLE001
+            text = f"试吃失败：{e}"
+        self.furnace_sample_out.setPlainText(
+            f"试吃（开头「{prompt}」）：\n" + text)
+
 
     # ---- 成绩单 ----
     def _build_bench_page(self):
