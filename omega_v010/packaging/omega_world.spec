@@ -39,7 +39,9 @@ FFMPEG_NOTICE = HERE / "ffmpeg-NOTICE.txt"
 
 datas = [(str(GUI / "omega.toml"), "."),
          # v23 本地 agent 入口源码随包（本机调用，见 agent_entry.py 头注释）
-         (str(GUI / "agent_entry.py"), ".")]
+         (str(GUI / "agent_entry.py"), "."),
+         # v26 MCP 座位源码随包（本机 agent 标准工具接口，见 mcp_seat.py 头注释）
+         (str(GUI / "mcp_seat.py"), ".")]
 # 水墨封面：正式 600x800（视觉锚）+ itch 横版（地图淡底）进 onedir 根；
 # gui/assets 是本地未追踪的底子图，有才带。
 for _cover in ("omega_cover_600x800.png", "omega_cover_itch_630x500.png"):
@@ -100,7 +102,7 @@ a = Analysis(
                    "PIL.ImageEnhance",
                    "omega_cognitive_kernel_python",
                    "omega_cognitive_kernel_python.omega_cognitive_kernel_python",
-                   "agent_entry", "music", "PySide6.QtMultimedia"],
+                   "agent_entry", "mcp_seat", "music", "PySide6.QtMultimedia"],
     hookspath=[],
     runtime_hooks=[],
     excludes=[],
