@@ -9,6 +9,8 @@
 gacha_progress.json、dialog_log.jsonl）原样保留，老存档照常读；上次选
 的模型另记一个小文件 last_model.json（和 player_progress.json 同目录）。
 
+v25 视觉锚点第一步：B 暗夜星图进开屏与主线页（紫薇垣环星/北斗连线，
+紫薇星亮度随已通关数变亮；画面是状态的镜子，叙事第一视觉第二）。
 v24 主线按设计稿重做：三纪青阳补地/红阳补人/白阳补天、
 书/律双进度、81关节点含地点剧情、玩家自起名封号紫薇、纪末补字；
 水墨环境乐三纪变调（music.py），中英互换覆盖 v24 全部文案。
@@ -38,8 +40,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
-from PySide6.QtGui import (QAction, QBrush, QColor, QFont, QIcon, QPainter,
-                           QPen, QPixmap, QTextCharFormat, QTextCursor)
+from PySide6.QtGui import (QAction, QBrush, QColor, QFont, QIcon,
+                           QLinearGradient, QPainter, QPen, QPixmap,
+                           QRadialGradient, QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
                                QFileDialog, QFrame, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -73,7 +76,7 @@ import music as musicmod  # 水墨环境乐：三纪变调循环，静音持久�
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v24"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v25"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -547,6 +550,144 @@ class LevelRoadWidget(QWidget):
             self.on_level(best)
 
 
+class StarChartWidget(QWidget):
+    """v25 B 暗夜星图：紫薇垣环星 + 北斗连线，紫薇星亮度随进度。
+
+    画面是状态的镜子（叙事大纲锚点）：已通关越多，紫薇星越亮、
+    光晕越大、垣墙星越显；北斗勺柄指向紫薇。纯 QPainter 程序绘制，
+    无图片素材；星点位置固定种子，每次打开同一片天。
+    """
+
+    # 北斗七星（归一化坐标）：勺口在左下，勺柄向右上指紫薇
+    BEIDOU = [(0.10, 0.80), (0.17, 0.70), (0.25, 0.73), (0.30, 0.63),
+              (0.37, 0.59), (0.43, 0.52), (0.48, 0.46)]
+    CENTER = (0.56, 0.40)  # 紫薇星
+
+    def __init__(self, parent=None, height=170):
+        super().__init__(parent)
+        self.setFixedHeight(height)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._cleared = 0
+        self._current = 1
+        self.lang = "zh"
+        rng = random.Random(20261221)  # 冬至种子：同一片天
+        self._bg_stars = [(rng.random(), rng.random() ** 1.4,
+                           rng.choice((0.7, 0.9, 1.2, 1.6)),
+                           rng.randint(50, 190)) for _ in range(170)]
+
+    def set_progress(self, cleared_count, current_level=1, lang=None):
+        self._cleared = max(0, min(81, int(cleared_count)))
+        self._current = max(1, min(81, int(current_level)))
+        if lang:
+            self.lang = lang
+        self.update()
+
+    def _ziwei_brightness(self):
+        """0..1：起步微光，随已通关数线性变亮。"""
+        return 0.18 + 0.82 * (self._cleared / 81.0)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        # 夜空渐变：深蓝黑 -> 靛蓝地平
+        grad = QLinearGradient(0, 0, 0, h)
+        grad.setColorAt(0.0, QColor("#050914"))
+        grad.setColorAt(0.65, QColor("#0b1530"))
+        grad.setColorAt(1.0, QColor("#16264d"))
+        p.fillRect(0, 0, w, h, QBrush(grad))
+        # 银河淡带
+        p.setPen(Qt.NoPen)
+        for i in range(26):
+            t = i / 25.0
+            x, y = w * (0.08 + 0.84 * t), h * (0.88 - 0.72 * t)
+            c = QColor(170, 190, 235, 4)
+            p.setBrush(QBrush(c))
+            p.drawEllipse(QPointF(x, y), w * 0.040, h * 0.075)
+        # 背景星
+        for fx, fy, r, a in self._bg_stars:
+            p.setBrush(QBrush(QColor(225, 233, 255, a)))
+            p.drawEllipse(QPointF(fx * w, fy * h), r, r)
+        cx, cy = self.CENTER[0] * w, self.CENTER[1] * h
+        bright = self._ziwei_brightness()
+        # 紫薇垣：环星墙（椭圆环 12 星，连线成垣）
+        ring = []
+        for i in range(12):
+            ang = 2 * math.pi * i / 12 + 0.26
+            ring.append((cx + math.cos(ang) * w * 0.155,
+                         cy + math.sin(ang) * h * 0.34))
+        wall_a = int(45 + 120 * bright)
+        p.setPen(QPen(QColor(150, 175, 230, wall_a), 1))
+        for a, b in zip(ring, ring[1:] + ring[:1]):
+            p.drawLine(QPointF(*a), QPointF(*b))
+        p.setPen(Qt.NoPen)
+        for x, y in ring:
+            p.setBrush(QBrush(QColor(205, 220, 255, int(90 + 140 * bright))))
+            p.drawEllipse(QPointF(x, y), 2.0, 2.0)
+        # 北斗连线 + 星
+        pts = [(fx * w, fy * h) for fx, fy in self.BEIDOU]
+        p.setPen(QPen(QColor(170, 195, 245, 150), 1.2))
+        for a, b in zip(pts, pts[1:]):
+            p.drawLine(QPointF(*a), QPointF(*b))
+        # 勺柄延长虚线指紫薇
+        pen = QPen(QColor(200, 215, 255, int(60 + 110 * bright)), 1)
+        pen.setStyle(Qt.DashLine)
+        p.setPen(pen)
+        p.drawLine(QPointF(*pts[-1]), QPointF(cx, cy))
+        p.setPen(Qt.NoPen)
+        for x, y in pts:
+            glow = QRadialGradient(x, y, 9)
+            glow.setColorAt(0.0, QColor(210, 225, 255, 110))
+            glow.setColorAt(1.0, QColor(210, 225, 255, 0))
+            p.setBrush(QBrush(glow))
+            p.drawEllipse(QPointF(x, y), 9, 9)
+            p.setBrush(QBrush(QColor("#eef3ff")))
+            p.drawEllipse(QPointF(x, y), 2.4, 2.4)
+        # 紫薇星：光晕随进度长大变亮 + 十字芒
+        halo_r = min(w, h) * (0.16 + 0.30 * bright)
+        halo = QRadialGradient(cx, cy, halo_r)
+        halo.setColorAt(0.0, QColor(255, 240, 205, int(70 + 170 * bright)))
+        halo.setColorAt(0.35, QColor(255, 225, 170, int(30 + 80 * bright)))
+        halo.setColorAt(1.0, QColor(255, 225, 170, 0))
+        p.setBrush(QBrush(halo))
+        p.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
+        spike = halo_r * 0.85
+        p.setPen(QPen(QColor(255, 244, 214, int(90 + 150 * bright)), 1.4))
+        p.drawLine(QPointF(cx - spike, cy), QPointF(cx + spike, cy))
+        p.drawLine(QPointF(cx, cy - spike * 0.72), QPointF(cx, cy + spike * 0.72))
+        p.setPen(Qt.NoPen)
+        core = 2.6 + 3.2 * bright
+        p.setBrush(QBrush(QColor("#fff8e6")))
+        p.drawEllipse(QPointF(cx, cy), core, core)
+        # 远山剪影
+        p.setBrush(QBrush(QColor(4, 8, 20, 235)))
+        ridge = [(0, h), (0, h * 0.93), (w * 0.16, h * 0.86),
+                 (w * 0.34, h * 0.92), (w * 0.52, h * 0.85),
+                 (w * 0.70, h * 0.91), (w * 0.86, h * 0.87),
+                 (w, h * 0.92), (w, h)]
+        from PySide6.QtGui import QPolygonF
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in ridge]))
+        # 题字
+        en = self.lang == "en"
+        p.setPen(QPen(QColor(226, 233, 252, 235)))
+        p.setFont(QFont(FONT_UI, 13, QFont.Bold))
+        p.drawText(QRectF(16, 10, w - 32, 24), Qt.AlignLeft,
+                   "Ziwei Enclosure · Beidou" if en else "紫薇垣 · 北斗连线")
+        p.setFont(QFont(FONT_UI, 10))
+        p.setPen(QPen(QColor(255, 240, 205, int(140 + 110 * bright))))
+        p.drawText(QRectF(cx + 12, cy - 26, 90, 18), Qt.AlignLeft,
+                   "Ziwei" if en else "紫薇")
+        p.setPen(QPen(QColor(190, 208, 248, 210)))
+        bx, by = pts[1]
+        p.drawText(QRectF(bx - 8, by + 8, 90, 18), Qt.AlignLeft,
+                   "Beidou" if en else "北斗")
+        p.setFont(QFont(FONT_UI, 9))
+        p.setPen(QPen(QColor(170, 188, 228, 200)))
+        cap = (f"Lit {self._cleared}/81 · a story, not a prophecy" if en
+               else f"已亮 {self._cleared}/81 关 · 不当真，破一切幻")
+        p.drawText(QRectF(16, h - 24, w - 32, 18), Qt.AlignRight, cap)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, ckpt=None, data_dir=None, auto_load=False):
         super().__init__()
@@ -728,6 +869,9 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(18, 12, 18, 10)
         layout.setSpacing(8)
         self._mainline = None
+        # v25 开屏暗夜星图（紫薇亮度随进度）
+        self.home_starchart = StarChartWidget(height=158)
+        layout.addWidget(self.home_starchart)
         # 页眉：三纪元印章（走到哪亮哪）+ 角色
         head = QHBoxLayout()
         head.setSpacing(8)
@@ -910,6 +1054,9 @@ class MainWindow(QMainWindow):
                     f" border: 1px solid {_c}; border-radius: 4px;"
                     " font-size: 14pt;")
         self.level_road.set_current(st.current_level(), st.cleared)
+        if hasattr(self, "home_starchart"):
+            self.home_starchart.set_progress(
+                len(st.cleared), st.current_level(), self._lang())
         self.char_label.setText(st.display_name(self._lang()))
         if hasattr(self, "home_name_edit") and st.player_name \
                 and not self.home_name_edit.text():
@@ -995,6 +1142,9 @@ class MainWindow(QMainWindow):
         intro.setAlignment(Qt.AlignCenter)
         intro.setStyleSheet(f"color: {INK}; font-size: 13pt;")
         layout.addWidget(intro)
+        # v25 主线星图大图（锚点：星图空位随关卡亮起）
+        self.mainline_starchart = StarChartWidget(height=252)
+        layout.addWidget(self.mainline_starchart)
         # 命名行
         name_row = QHBoxLayout()
         self.mainline_name_label = QLabel("")
@@ -1410,6 +1560,9 @@ class MainWindow(QMainWindow):
                 self._t("guard_prefix")
                 + ("; ".join(ml.GUARD_LINES_EN) + "." if en
                    else "；".join(ml.GUARD_LINES) + "。"))
+        if hasattr(self, "mainline_starchart"):
+            self.mainline_starchart.set_progress(
+                len(st.cleared), st.current_level(), self._lang())
         self.mainline_name_label.setText(st.display_name(self._lang()))
         if st.player_name and not self.mainline_name_edit.text():
             self.mainline_name_edit.setText(st.player_name)
