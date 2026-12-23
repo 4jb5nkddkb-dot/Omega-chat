@@ -1,5 +1,10 @@
 # Omega-chat（全能线 · 本地小模型考场与防呆护栏）
 
+> **炼丹炉 v1.0**（普通人在自己电脑上训小模型，Win/Mac/Ubuntu 三平台包，免费）：
+> [Gumroad](https://howlwind56411.gumroad.com/l/liandanlu) · [itch.io](https://4jb5nkddkb-dot.itch.io/liandanlu)
+> **Omega World** 游戏：[Gumroad](https://howlwind56411.gumroad.com/l/omega-world) · [itch.io](https://4jb5nkddkb-dot.itch.io/omega-world)
+> X：[@JIA71363](https://x.com/JIA71363)
+
 Omega 是能住进小世界的本地小模型——纯 NumPy 双头 Transformer（通才路线，广而不专）当脑子、Rust 认知内核（[omega-cognitive-kernel](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel)，PyPI `>=3.2.1`）当认知与防呆护栏、《西游记》小世界当体检考场；离线运行、不联网、不订阅；Windows 双击即玩；语料为《西游记》《儒林外史》《幼学琼林》（公版）及维基百科简介（CC BY-SA 4.0）。
 
 ## 考场体检与 Omega 内核 v3.2.1 护栏对照（快速演示）
@@ -28,19 +33,12 @@ Omega 是能住进小世界的本地小模型——纯 NumPy 双头 Transformer�
      人 · YYYY-MM-DD HH:MM：总分 XX/30，...
    ```
 
-## 现在的状态（2026-11-12）
+## 现在的状态（2026-12-23）
 
-- 正式轮按 300 步一块自动滚动：第 1–194 块完成，累计 58200 步，
-  最新产品 `s58200`，第 195 块进行中（6 域＋儒林外史）。
-- 常识域 2026-11-11 落地（A＋B 都加），配比自第 192 块起切回设计值。
-- 全面评估见 `generalist/GENERALIST_EVAL_S57300.md`（2026-11-11）：
-  格式全学会、无塌缩、代码能写对；但新句子泛化比 100 步试点时变窄，
-  常识域是 6 域训练前的零分基线。
-- **v0.1.0（2026-11-12）：小世界闭环已成产品**，见 `omega_v010/`——
-  内核 v0.4.7（认知）＋ 全能模型（大脑）＋ 小世界（环境），一键跑
-  `./run_v010.sh 12`。Demo 结论：循环通、测量通、模型在世界问答上
-  12/12 错（答错地点），内核策略权重跟着掉；自改默认关。
-  详见 `omega_v010/V010_DEMO_REPORT.md`。
+- 炼丹炉 v1.0 三平台包已上架（链接见顶部），源码在 `liandanlu/`。
+- Omega World 游戏 v27（暗夜星图 + MCP 座位 + 炼丹炉第 3 关），商店页见顶部。
+- 85M 门控双头模型训到 chunk 31（s424500b），产品模型 s394500。
+- 0.5B 双门控线（486M，BPE 32768）第 5 块在 Modal 上跑（s45000→s55000）。
 - 训练侧不设验收门禁，只训模型；治理侧（授权、审计）原样不动。
 
 ## 布局
