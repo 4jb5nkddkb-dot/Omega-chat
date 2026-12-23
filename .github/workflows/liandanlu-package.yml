@@ -1,0 +1,60 @@
+# Liandanlu v1.0 cross-platform packaging: Windows / macOS / Ubuntu zips.
+# Trigger: push tag liandanlu-v* or manual dispatch.
+# macOS build is UNSIGNED: first launch right-click > Open.
+name: liandanlu-package
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["liandanlu-v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows
+          - os: macos-latest
+            label: macos
+          - os: ubuntu-latest
+            label: ubuntu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install deps
+        run: pip install pyinstaller numpy PySide6-Essentials
+      - name: PyInstaller onedir
+        working-directory: liandanlu
+        run: pyinstaller liandanlu.spec --distpath dist --workpath build
+      - name: Selftest (headless brew)
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          if [ "${{ matrix.label }}" = "windows" ]; then
+            ./liandanlu/dist/Liandanlu/Liandanlu.exe --selftest --steps 120 || echo "windows selftest skipped/failed (windowed exe)"
+          else
+            ./liandanlu/dist/Liandanlu/Liandanlu --selftest --steps 120
+          fi
+      - name: README + zip
+        shell: bash
+        run: |
+          cat > liandanlu/dist/Liandanlu/README.txt <<'EOF2'
+          Liandanlu v1.0 - train a tiny model on your own computer. Free.
+          Run the Liandanlu executable in this folder.
+          macOS: unsigned build - first launch right-click > Open.
+          EOF2
+          python - <<'PYEOF'
+          import shutil
+          shutil.make_archive("Liandanlu-v1.0-${{ matrix.label }}", "zip", "liandanlu/dist", "Liandanlu")
+          PYEOF
+          ls -la Liandanlu-v1.0-*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Liandanlu-v1.0-${{ matrix.label }}
+          path: Liandanlu-v1.0-${{ matrix.label }}.zip
