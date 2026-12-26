@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as td:
 
 # GUI 接线：第3关入口、炉子页、曲线、后台线程、VERSION
 src = (GUI / "omega_qt_gui.py").read_text(encoding="utf-8")
-for needle in ('VERSION = "v27"', '"furnace"', "_build_furnace_page",
+for needle in ('VERSION = "v28"', '"furnace"', "_build_furnace_page",
                "LossCurveWidget", "开炉炼丹 · 第3关",
                "threading.Thread(target=_run, daemon=True)",
                "_furnace_export", "liandanlu.py"):

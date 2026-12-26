@@ -80,7 +80,7 @@ import liandanlu as ldl  # 炼丹炉（第3关）：一键训练小模型，纯 
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v27"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v28"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -1328,6 +1328,17 @@ class MainWindow(QMainWindow):
             f"color: {VERMILION}; font-size: 13pt; letter-spacing: 3px;")
         layout.addWidget(self._reg_i18n(QLabel(), "book_full"))
         layout.addWidget(self.mainline_book_label)
+        # v28 经页：一生经历导出成传记（本地文件，可带走）
+        bio_row = QHBoxLayout()
+        self.biography_btn = QPushButton("导出经页 · 这一生的传记")
+        self.biography_btn.setObjectName("autoBtn")
+        self.biography_btn.clicked.connect(self._export_biography)
+        bio_row.addWidget(self.biography_btn)
+        self.biography_label = QLabel("")
+        self.biography_label.setStyleSheet(f"color: {INK_SOFT};")
+        self.biography_label.setWordWrap(True)
+        bio_row.addWidget(self.biography_label, 1)
+        layout.addLayout(bio_row)
         # 保留：接模型小关 + 走一程
         row = QHBoxLayout()
         row.addWidget(self._reg_i18n(QLabel(), "connect_side"))
@@ -1407,7 +1418,9 @@ class MainWindow(QMainWindow):
             f"color: {INK_SOFT if era_name == '白阳' else color};"
             " letter-spacing: 2px; font-weight: bold;")
         self.level_title_label.setText(info["title"])
-        self.level_story_label.setText(info["story"])
+        _echo = ml.echo_line(st, lv, self._lang())  # v28 回声：上一关抉择
+        self.level_story_label.setText(
+            (_echo + "\n" if _echo else "") + info["story"])
         self._clear_level_btns()
         result, result_lv = getattr(self, "_level_result", ("", None))
         self.level_result_label.setText(result if result_lv == lv else "")
@@ -1453,10 +1466,11 @@ class MainWindow(QMainWindow):
             return
         if lv == 3:
             self.level_story_label.setText(
-                info["story"] + ("\nThe furnace is here: feed it text, "
-                                 "train a small model of your own."
-                                 if en else
-                                 "\n碑后有炉：喂它文字，炼一个自己的小模型。"))
+                self.level_story_label.text()
+                + ("\nThe furnace is here: feed it text, "
+                   "train a small model of your own."
+                   if en else
+                   "\n碑后有炉：喂它文字，炼一个自己的小模型。"))
             fb = QPushButton("Open the Furnace · Level 3" if en
                              else "开炉炼丹 · 第3关")
             fb.setObjectName("autoBtn")
@@ -1579,6 +1593,23 @@ class MainWindow(QMainWindow):
         self._refresh_mainline_page()
         self._refresh_home()
 
+    def _export_biography(self):
+        """v28 经页导出：写本地文件（存档目录），路径报在页上。"""
+        en = self._lang() == "en"
+        text = ml.biography_text(self._mainline_state(), self._lang())
+        path = self._save_dir() / ("scripture-page.txt" if en else "经页.txt")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            msg = (f"Scripture page written: {path}" if en
+                   else f"经页已写好：{path}")
+        except Exception as e:  # 写不了就明说，不假装
+            msg = (f"Could not write scripture page: {e}" if en
+                   else f"经页没写成：{e}")
+        if hasattr(self, "biography_label"):
+            self.biography_label.setText(msg)
+        self._set_status(msg)
+
     def _claim_level(self, level):
         g = self.game.gacha if self.game else None
         ok, dust, keys = self._v22_state().claim_level(level, self._stats(), g)
@@ -1624,6 +1655,10 @@ class MainWindow(QMainWindow):
         if hasattr(self, "mainline_name_edit"):
             self.mainline_name_edit.setPlaceholderText(
                 self._t("name_placeholder"))
+        if hasattr(self, "biography_btn"):
+            self.biography_btn.setText(
+                "Export Scripture Page · biography of one life" if en
+                else "导出经页 · 这一生的传记")
         for _attr, _key in (("book", "book_bar"), ("law", "law_bar")):
             _lab = getattr(self, f"mainline_{_attr}_bar_label", None)
             if _lab is not None:

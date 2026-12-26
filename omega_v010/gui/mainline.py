@@ -455,6 +455,103 @@ class MainlineState:
         return "".join(c if i in self.got_chars else "·"
                        for i, c in enumerate(FULL_TEXT))
 
+# ---- v28 回声与经页：抉择不消失，下一关开口先回响；一生可导出 ----
+def echo_line(state: MainlineState, level: int, lang: str = "zh") -> str:
+    """上一关的抉择在这一关的回声（确定性文案，模型不参与）。
+    没有上一关抉择（第1关/还没走）返回空串。纪首关（27/54）回望上一纪。"""
+    level = int(level)
+    if level <= 1:
+        return ""
+    prev = level - 1
+    if prev in BOSS_LEVELS:
+        era = BOSS_LEVELS[prev]
+        if prev not in state.cleared:
+            return ""
+        chars = "".join(FULL_TEXT[i] for i in BOSS_BLANKS[era])
+        if lang == "en":
+            return (f"Echo: the blanks you filled — “{chars}” — "
+                    "still glow on the stone.")
+        return f"回声：你补上的字「{chars}」，还在石上发光。"
+    picked = state.choices.get(str(prev))
+    if picked is None or prev not in state.cleared:
+        return ""
+    info = level_info(prev, lang)
+    try:
+        choice = info["options"][int(picked)]
+    except (ValueError, IndexError, TypeError):
+        return ""
+    if lang == "en":
+        return (f"Echo: at {info['place']}, you chose “{choice}”. "
+                "The road remembers.")
+    return f"回声：在{info['place']}，你选择了「{choice}」。路还记得。"
+
+def biography_text(state: MainlineState, lang: str = "zh") -> str:
+    """经页：这一生的传记（只记走过的关与真实抉择，不补造）。"""
+    en = lang == "en"
+    got, total = state.book_progress()
+    lines = []
+    if en:
+        lines += [f"Scripture Page · {state.display_name('en')}",
+                  MAINLINE_NAME_EN, INTRO_LINE_EN,
+                  f"Book {got}/{total} characters · "
+                  f"Law: Focus {state.tally['f']} / Luck {state.tally['l']} "
+                  f"/ Mystery {state.tally['m']} · "
+                  f"Levels walked {len(state.cleared)}/81", ""]
+    else:
+        lines += [f"经页 · {state.display_name()}",
+                  MAINLINE_NAME, INTRO_LINE,
+                  f"书 {got}/{total} 字 · 律：专注 {state.tally['f']} / "
+                  f"幸运 {state.tally['l']} / 神秘 {state.tally['m']} · "
+                  f"已走 {len(state.cleared)}/81 关", ""]
+    for era_i, (name, when, mend, lo, hi, _c, _b) in enumerate(ERA_INFO):
+        walked = [lv for lv in range(lo, hi + 1) if lv in state.cleared]
+        if not walked:
+            continue
+        if en:
+            en_name, en_when, en_mend = ERA_INFO_EN[era_i]
+            lines.append(f"【{en_name} · {en_when} · {en_mend}】")
+        else:
+            lines.append(f"【{name} · {when} · {mend}】")
+        for lv in walked:
+            info = level_info(lv, lang)
+            if lv == 81:
+                tail = state.final_text or ("(left blank)" if en else "（留空）")
+                lines.append(f"  {lv}. {info['place']} · {info['title']}：{tail}"
+                             if not en else
+                             f"  {lv}. {info['place']} · {info['title']}: {tail}")
+            elif lv in BOSS_LEVELS:
+                chars = "".join(FULL_TEXT[i]
+                                for i in BOSS_BLANKS[BOSS_LEVELS[lv]])
+                lines.append(f"  {lv}. {info['place']} · {info['title']}："
+                             f"补字「{chars}」" if not en else
+                             f"  {lv}. {info['place']} · {info['title']}: "
+                             f"filled “{chars}”")
+            else:
+                picked = state.choices.get(str(lv))
+                choice = ""
+                if picked is not None:
+                    try:
+                        choice = info["options"][int(picked)]
+                    except (ValueError, IndexError, TypeError):
+                        choice = ""
+                chars = level_chars(lv)
+                seg = f"  {lv}. {info['place']} · {info['title']}"
+                if choice:
+                    seg += f"：{choice}" if not en else f": {choice}"
+                if chars:
+                    seg += f"（落字 {chars}）" if not en else f" (chars {chars})"
+                lines.append(seg)
+        lines.append("")
+    if en:
+        lines += ["The Book so far:", state.book_text(), "",
+                  "Entering the game is birth; leaving is return. "
+                  "This page is the biography of one life."]
+    else:
+        lines += ["书至此：", state.book_text(), "",
+                  "进游戏注生，出游戏注死——注死不是死，是轮回。"
+                  "经页就是这一生的传记。"]
+    return "\n".join(lines)
+
 def map_text(state: MainlineState) -> str:
     """81 关地图文本（终端/无界面时用，与界面同数据）。"""
     cur = state.current_level()
