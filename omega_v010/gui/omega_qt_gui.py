@@ -80,7 +80,7 @@ import liandanlu as ldl  # 炼丹炉（第3关）：一键训练小模型，纯 
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v28"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v29"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -3323,7 +3323,8 @@ class MainWindow(QMainWindow):
         record = self._exam_save_record(sel, display, val)
         self._witness_done(f"模型 {display}", val,
                            f"exam-{record['time']}-{display}")
-        self.exam_result.setText(ex.journey_story(val, f"模型 {display}"))
+        self.exam_result.setText(ex.journey_story(val, f"模型 {display}")
+            + "\n成绩单：" + ex.professional_lines(val))
         self.exam_question.setText("这一程走完了，见证在上面，大家的故事在下面。")
         self._log(f"考场——模型 {display}：{ex.score_lines(val)}")
         self._refresh_exam()
@@ -3584,6 +3585,7 @@ class MainWindow(QMainWindow):
             "correct": result["correct"],
             "q": {str(k): v for k, v in result["q"].items()},
             "invalid": result.get("invalid", 0),
+            "dimensions": ex.dimension_scores(result),
             "slot": slot,
             "kernel_guard": bool(kernel_guard),
             "kernel_stats": result.get("kernel_stats"),
@@ -3704,7 +3706,8 @@ class MainWindow(QMainWindow):
         self.exam_progress.setText("")
         for b in self._exam_option_buttons:
             b.setVisible(False)
-        self.exam_result.setText(ex.journey_story(result, "人"))
+        self.exam_result.setText(ex.journey_story(result, "人")
+            + "\n成绩单：" + ex.professional_lines(result))
         self.exam_question.setText("你走完了这一程，见证在上面，大家的故事在下面。")
         self._log(f"考场——人：{ex.score_lines(result)}")
         self._refresh_exam()
@@ -3784,7 +3787,8 @@ class MainWindow(QMainWindow):
             # 呈现层不打分：五值+神秘的旅程见证。真分/分项仍在
             # 成绩单记录里（工程数据），这里只讲怎么通关的。
             return (f"  {ex.journey_story(r, label)}"
-                    f"（{r.get('time', '?')}）")
+                    f"（{r.get('time', '?')}）\n"
+                    f"    成绩单：{ex.professional_lines(r)}")
 
         errs = getattr(self, "_exam_quad_errors", {}) or {}
         for slot_key, slot_label in (

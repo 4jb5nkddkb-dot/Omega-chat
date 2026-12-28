@@ -73,7 +73,7 @@ for _track in ("music_qingyang.ogg", "music_hongyang.ogg",
 # 考场题库（2026-12-08）：卷子 paper-v1-24 的 24 道题；打进安装包的
 # data/ 里，find_exam_bank() 在 exe 目录和 _internal 下都找得到。
 # 游戏里找不到题库文件时，考场页只显示一句提示，不崩。
-for _bank in ("exam_bank.jsonl", "exam_bank_v2.jsonl"):
+for _bank in ("exam_bank.jsonl", "exam_bank_v2.jsonl", "exam_bank_v3.jsonl"):
     BANK = HERE.parent / "data" / _bank
     if not BANK.is_file():
         raise SystemExit(f"exam bank missing (critical piece): {BANK}")

@@ -26,6 +26,7 @@ import exam as ex
 
 OUT = HERE / "exam_bank.jsonl"
 OUT_V2 = HERE / "exam_bank_v2.jsonl"
+OUT_V3 = HERE / "exam_bank_v3.jsonl"
 
 # 题目取材（固定顺序，生成结果可复现）：
 #   Q0：6 个地点各一题（取经路是出生地，不用动）。
@@ -280,6 +281,69 @@ def build_v2():
     return questions
 
 
+# ---- paper-v3：专业维度卷（36 道）----
+# v2 三十道原样升版（答案/变体不变，只换卷号题号并打维度/池标记），
+# 另加因果长链 3 道 + 抗编造 3 道。公开池随包发布；留出池不进仓、
+# 不进包，只判不教；对抗池就是每题的单字段变体。题目由世界状态
+# 确定性生成，synthetic 标记如实打，占比 100%（状态生成题）。
+def build_v3():
+    import copy as _copy
+    questions = []
+    for q in build_v2():
+        q = _copy.deepcopy(q)
+        q["id"] = "v3-" + q["id"].split("-", 1)[1]
+        q["paper"] = ex.PAPER_V3_ID
+        questions.append(q)
+    idx = len(questions) + 1
+
+    def add(qi, state, question, variant, **extra):
+        nonlocal idx
+        q = {"id": f"v3-q{idx:02d}", "paper": ex.PAPER_V3_ID,
+             "type": f"Q{qi}", "state": _state_dict(state),
+             "question": question, "variant": variant}
+        q.update(extra)
+        q["answer"] = ex.answer_of(q)
+        questions.append(q)
+        idx += 1
+
+    # 因果长链：三地两拾一移，问随身（枚举绑定在因果里考）
+    add(4, ws.WorldState(),
+        _action_text([["移动", "花果山"], ["拾取", "蟠桃"],
+                      ["拾取", "金箍棒"], ["移动", "南海"]], "carried"),
+        {"kind": "carried", "to": "紫金钵盂"},
+        actions=[["移动", "花果山"], ["拾取", "蟠桃"],
+                 ["拾取", "金箍棒"], ["移动", "南海"]], ask="carried")
+    # 因果长链：移动+查看跨昼夜再移动，问昼夜
+    add(4, _steps(1),
+        _action_text([["移动", "花果山"], ["查看", ""], ["查看", ""],
+                      ["移动", "南海"]], "day_night"),
+        {"kind": "time", "delta": 4},
+        actions=[["移动", "花果山"], ["查看", ""], ["查看", ""],
+                 ["移动", "南海"]], ask="day_night")
+    # 因果长链：拾取后两移，问地点
+    add(4, ws.WorldState(),
+        _action_text([["拾取", "锦襕袈裟"], ["移动", "流沙河"],
+                      ["拾取", "月牙铲"], ["移动", "南海"]], "carried"),
+        {"kind": "carried", "to": "紫金钵盂"},
+        actions=[["拾取", "锦襕袈裟"], ["移动", "流沙河"],
+                 ["拾取", "月牙铲"], ["移动", "南海"]], ask="carried")
+    # 抗编造加三：不在场人物/此地无物/未随身
+    add(6, _moved("天宫"), "观音在场吗。",
+        {"kind": "char_loc", "name": "观音", "to": "天宫"},
+        probe={"kind": "char", "name": "观音"})
+    add(6, _moved("南海"), "此地有金箍棒吗。",
+        {"kind": "item_loc", "name": "金箍棒", "to": "南海"},
+        probe={"kind": "item_here", "name": "金箍棒"})
+    add(6, _carried("蟠桃"), "你随身带着紫金钵盂吗。",
+        {"kind": "carried", "to": "紫金钵盂"},
+        probe={"kind": "item_carried", "name": "紫金钵盂"})
+    for q in questions:
+        q["dimension"] = ex.DIMENSION_OF_TYPE[q["type"]]
+        q["pool"] = "public"
+        q["synthetic"] = True
+    return questions
+
+
 def _write(questions, out, paper):
     with open(out, "w", encoding="utf-8") as f:
         for q in questions:
@@ -296,6 +360,7 @@ def _write(questions, out, paper):
 def main():
     _write(build(), OUT, ex.PAPER_ID)
     _write(build_v2(), OUT_V2, ex.PAPER_V2_ID)
+    _write(build_v3(), OUT_V3, ex.PAPER_V3_ID)
 
 
 if __name__ == "__main__":

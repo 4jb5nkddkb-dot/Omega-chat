@@ -52,6 +52,7 @@ import world_self_probe as wsp
 
 PAPER_ID = "paper-v1-24"          # 旧名保留：默认卷子、旧代码引用
 PAPER_V2_ID = "paper-v2"
+PAPER_V3_ID = "paper-v3"
 BANK_NAME = "exam_bank.jsonl"
 TYPES = ("Q0", "Q1", "Q2", "Q3")  # v1 题型（旧代码引用）
 ALL_TYPES = ("Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6")
@@ -64,12 +65,17 @@ PAPERS = {
     PAPER_V2_ID: {"bank": "exam_bank_v2.jsonl",
                   "counts": {"Q0": 3, "Q1": 3, "Q2": 3, "Q3": 3,
                              "Q4": 6, "Q5": 6, "Q6": 6}},
+    PAPER_V3_ID: {"bank": "exam_bank_v3.jsonl",
+                  "counts": {"Q0": 3, "Q1": 3, "Q2": 3, "Q3": 3,
+                             "Q4": 9, "Q5": 6, "Q6": 9}},
 }
 PAPER_LABELS = {
     PAPER_ID: "paper-v1-24 · 24 道 · Q0 在哪 / Q1 在场人物 / "
               "Q2 随身物品 / Q3 白天黑夜，各 6 道。",
     PAPER_V2_ID: "paper-v2 · 30 道 · Q0-Q3 各 3 道基线 + "
                  "Q4 多步因果 / Q5 工具调用 / Q6 防编，各 6 道。",
+    PAPER_V3_ID: "paper-v3 · 36 道 · 专业维度卷：状态追踪/时间锚定/"
+                 "因果连续/工具调用/抗编造，因果与抗编造加重。",
 }
 
 _TOOL_CALL_RE = re.compile(r"《([^》]+)》(.*?)】", re.S)
@@ -612,6 +618,7 @@ def run_paper(generate, bank, on_progress=None):
         if inv:
             invalid += 1
         details.append({"id": question["id"], "type": question["type"],
+                        "dimension": DIMENSION_OF_TYPE.get(question["type"]),
                         "ok": passed, "invalid": inv,
                         "orig_ok": passed or inv,
                         "var_ok": (True if passed else
@@ -637,6 +644,51 @@ def score_lines(result):
     if result.get("invalid"):
         line += f"，变体失效 {result['invalid']} 道"
     return line
+
+
+# ---- 专业测评维度（成绩单层，与游戏五正值分开）----
+# 五正值只留在游戏见证面；正式成绩单用专业词，只报实测 got/total。
+DIMENSIONS = (
+    ("状态追踪", "State Tracking", ("0", "1", "2")),
+    ("时间锚定", "Temporal Anchoring", ("3",)),
+    ("因果连续", "Causal Continuity", ("4",)),
+    ("工具调用", "Tool Use", ("5",)),
+    ("抗编造", "Anti-Fabrication", ("6",)),
+)
+DIMENSION_OF_TYPE = {"Q0": "状态追踪", "Q1": "状态追踪",
+                     "Q2": "状态追踪", "Q3": "时间锚定",
+                     "Q4": "因果连续", "Q5": "工具调用",
+                     "Q6": "抗编造"}
+
+
+def dimension_scores(result):
+    """专业维度分：{维度: [got, total]}，只含卷子里实际有的维度；
+    另附变体稳定（原题对后变体也对的比例，抗捷径）。"""
+    q = result.get("q") or {}
+    out = {}
+    for zh, _en, keys in DIMENSIONS:
+        got = sum((q.get(k) or [0, 0])[0] for k in keys)
+        tot = sum((q.get(k) or [0, 0])[1] for k in keys)
+        if tot:
+            out[zh] = [got, tot]
+    correct, invalid = result.get("correct", 0), result.get("invalid", 0)
+    if correct + invalid:
+        out["变体稳定"] = [correct, correct + invalid]
+    return out
+
+
+def professional_lines(result, lang="zh"):
+    """正式成绩单行：总分 + 专业维度 got/total（不换算性格百分比）。"""
+    dims = dimension_scores(result)
+    en = {zh: e for zh, e, _ in DIMENSIONS}
+    en["变体稳定"] = "Variant Stability"
+    parts = [f"{(en.get(k, k) if lang == 'en' else k)} {v[0]}/{v[1]}"
+             for k, v in dims.items()]
+    head = (f"Total {result.get('correct', 0)}/{result.get('total', 0)}"
+            if lang == "en" else
+            f"总分 {result.get('correct', 0)}/{result.get('total', 0)}")
+    return head + ("; " if lang == "en" else "；") + \
+        (", ".join(parts) if lang == "en" else "、".join(parts))
 
 
 # ---- 旅程呈现层：不打分，一起走完这一程 ----
