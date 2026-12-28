@@ -5,6 +5,7 @@ __pycache__/
 # weights / checkpoints / binaries — never publish model files or built binaries
 *.npz
 *.exe
+omega_v010/packaging/ffmpeg
 
 # local secrets
 .env

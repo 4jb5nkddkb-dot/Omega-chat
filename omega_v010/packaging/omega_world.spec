@@ -29,13 +29,22 @@ MODEL = HERE / os.environ.get("OMEGA_MODEL_FILE", "generalist2_s5100.npz")
 BUNDLE_MODEL = os.environ.get("OMEGA_BUNDLE_MODEL") == "1"
 if BUNDLE_MODEL and not MODEL.is_file():
     raise SystemExit(f"OMEGA_BUNDLE_MODEL=1 but model file missing: {MODEL}")
-# ffmpeg (v0.1.6, bundled per user decision 2026-11-26): CI downloads the
-# gyan.dev essentials build (GPLv3) to omega_v010/packaging/ffmpeg.exe
-# before running PyInstaller; OMEGA_FFMPEG_EXE overrides the filename.
+# ffmpeg (bundled on all platforms per user decision 2026-12-27): CI
+# downloads a pinned, sha256-verified static build (GPLv3) to
+# omega_v010/packaging/ffmpeg[.exe] before running PyInstaller;
+# OMEGA_FFMPEG_EXE overrides the filename, OMEGA_REQUIRE_FFMPEG=1 makes
+# a missing binary/NOTICE a hard build failure (no silent no-video pack).
 # video_maker.find_ffmpeg() looks beside the frozen exe, so the binary
 # must land in the onedir root (binaries do that).
-FFMPEG = HERE / os.environ.get("OMEGA_FFMPEG_EXE", "ffmpeg.exe")
+FFMPEG = HERE / os.environ.get(
+    "OMEGA_FFMPEG_EXE",
+    "ffmpeg.exe" if _sys.platform.startswith("win") else "ffmpeg")
 FFMPEG_NOTICE = HERE / "ffmpeg-NOTICE.txt"
+if os.environ.get("OMEGA_REQUIRE_FFMPEG") == "1":
+    if not FFMPEG.is_file():
+        raise SystemExit(f"OMEGA_REQUIRE_FFMPEG=1 but ffmpeg missing: {FFMPEG}")
+    if not FFMPEG_NOTICE.is_file():
+        raise SystemExit(f"ffmpeg present but GPL NOTICE missing: {FFMPEG_NOTICE}")
 
 datas = [(str(GUI / "omega.toml"), "."),
          # v23 本地 agent 入口源码随包（本机调用，见 agent_entry.py 头注释）
