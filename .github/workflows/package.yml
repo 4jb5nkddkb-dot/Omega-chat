@@ -77,7 +77,13 @@ jobs:
                          "ffmpeg"),
           }
           url, want_sha, exe_name = BUILDS[os.environ["LABEL"]]
-          data = urllib.request.urlopen(url, timeout=300).read()
+          req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"})
+          for attempt in range(3):
+              try:
+                  data = urllib.request.urlopen(req, timeout=300).read(); break
+              except Exception:
+                  if attempt == 2: raise
+                  import time; time.sleep(10)
           got = hashlib.sha256(data).hexdigest()
           assert got == want_sha, f"ffmpeg archive sha256 mismatch: {got} != {want_sha}"
           if url.endswith(".zip"):
