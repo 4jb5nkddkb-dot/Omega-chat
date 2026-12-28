@@ -27,7 +27,10 @@ from typing import Callable, Optional
 
 import numpy as np
 
-import dual_transformer_numpy as dtn
+try:
+    from . import dual_transformer_numpy as dtn
+except ImportError:  # direct run (flat file / phone) or top-level import
+    import dual_transformer_numpy as dtn
 
 
 @dataclass(frozen=True)
@@ -158,10 +161,30 @@ def generate_segment(model, ids, max_new, *, temperature=0.0, rng=None, controll
     return result
 
 
+def _repo_root():
+    """Repo root for the standard layout, with flat-layout fallback.
+
+    Standard layout: <root>/src/omega_chat/agent_runtime.py -> <root>.
+    Flat layout (phone Documents, old root): the script dir itself.
+    """
+    here = Path(__file__).resolve()
+    for parent in (here.parent, *here.parents):
+        if (parent / "src" / "omega_chat").is_dir() or \
+                (parent / "data" / "Xiyouji.txt").exists():
+            return parent
+    return here.parent
+
+
+def _corpus_path(root, name="Xiyouji.txt"):
+    """Corpus path: data/ in the standard layout, flat file otherwise."""
+    p = Path(root) / "data" / name
+    return p if p.exists() else Path(root) / name
+
+
 def load_modern_model(ckpt_path, corpus_path):
     """Rebuild the trainer's model and tokenizer exactly as train_modern.py does."""
     import sys
-    legacy = Path(__file__).resolve().parent / "legacy"
+    legacy = _repo_root() / "legacy"
     if legacy.is_dir() and str(legacy) not in sys.path:
         sys.path.insert(0, str(legacy))
     from modern_transformer_numpy import ModernTransformerNumpy
@@ -227,23 +250,25 @@ def select_checkpoint(base, ckpt="modern_ckpt.npz"):
     Returns (path, arch). The default ckpt name keeps its old meaning: prefer
     the SFT product when present, else the base checkpoint. An explicit ckpt
     name is used as-is (arch detected when the file exists).
-    The fallback labels are only defaults: when a candidate file exists and
-    its format is readable, the detected arch wins, so a dual checkpoint
-    named modern_ckpt.npz no longer reports as modern. An unreadable file
-    keeps the name-based label and fails at load time, as before.
+    Each name is searched in <base>/checkpoints/ first (standard layout),
+    then in <base>/ itself (flat layout, e.g. phone Documents), so both
+    layouts work. The fallback labels are only defaults: when a candidate
+    file exists and its format is readable, the detected arch wins, so a
+    dual checkpoint named modern_ckpt.npz no longer reports as modern. An
+    unreadable file keeps the name-based label and fails at load time.
     """
     base = Path(base)
     if ckpt == "modern_ckpt.npz":
         for name, arch in (("dual_d128_sft.npz", "dual"),
                            ("modern_ckpt_sft.npz", "modern"),
                            ("modern_ckpt.npz", "modern")):
-            p = base / name
-            if p.exists():
-                try:
-                    arch = detect_checkpoint_arch(p)
-                except Exception:
-                    pass
-                return p, arch
+            for p in (base / "checkpoints" / name, base / name):
+                if p.exists():
+                    try:
+                        arch = detect_checkpoint_arch(p)
+                    except Exception:
+                        pass
+                    return p, arch
     p = base / ckpt
     return p, detect_checkpoint_arch(p) if p.exists() else "modern"
 
@@ -451,7 +476,10 @@ def _run_governed_tool(router: ToolRouter, text: str, governance,
     files, not per-turn tool calls.
     """
     # Lazy import: the ungoverned path must never depend on omega_governance.
-    from omega_governance import ALLOW, DENY, HOLD
+    try:
+        from .omega_governance import ALLOW, DENY, HOLD
+    except ImportError:  # direct run (flat file / phone) or top-level import
+        from omega_governance import ALLOW, DENY, HOLD
     tool_gate = getattr(governance, "tools", None) or getattr(governance, "tool_gate", None)
     memory_gate = getattr(governance, "memory", None) or getattr(governance, "memory_gate", None)
     if tool_gate is None:
@@ -487,6 +515,8 @@ def _run_governed_tool(router: ToolRouter, text: str, governance,
             return ("denied", name, arg, mem["reason"])
     result = tool_gate.execute(token, name, arg, router.tools[name])
     if result["executed"]:
+        if name in MEMORY_WRITE_ACTIONS and memory_gate is not None                 and hasattr(memory_gate, "record_commit"):
+            memory_gate.record_commit(arg, result["result"])
         return ("tool", True, str(result["result"])[:router.max_result_chars])
     err = result["error"] or "denied"
     if err in ("paused", "action not in allowlist", "token required") or err.startswith("token "):
@@ -577,7 +607,7 @@ def _roundtrip_ok(tok, s):
 
 def runtime_test(corpus="Xiyouji.txt", ckpt="modern_ckpt.npz"):
     import tempfile
-    base = Path(__file__).resolve().parent
+    base = _repo_root()
     # Dual SFT product first (dual path, no corpus needed), then the modern SFT
     # checkpoint (device acceptance passed 2026-10-24), then the base checkpoint.
     ckpt_path, arch = select_checkpoint(base, ckpt)
@@ -585,7 +615,7 @@ def runtime_test(corpus="Xiyouji.txt", ckpt="modern_ckpt.npz"):
     if arch == "dual":
         model, tok, _ = load_dual_model(ckpt_path)
     else:
-        model, tok, _ = load_modern_model(ckpt_path, base / corpus)
+        model, tok, _ = load_modern_model(ckpt_path, _corpus_path(base, corpus))
     chars_ok = "".join(sorted(set(
         Protocol().reserved_chars() + "计算回忆记住二加三五答案是六七除乘点零一")))
     assert all(c in tok.chars for c in chars_ok), "test characters must exist in the corpus"
@@ -661,12 +691,16 @@ def console_main():
     import os
     from pathlib import Path
 
-    from memory_store import MemoryStore, make_memory_tools
-    from omega_governance import Governance
+    try:
+        from .memory_store import MemoryStore, make_memory_tools
+        from .omega_governance import Governance
+    except ImportError:  # direct run (flat file / phone) or top-level import
+        from memory_store import MemoryStore, make_memory_tools
+        from omega_governance import Governance
 
-    base = Path(__file__).resolve().parent
+    base = _repo_root()
     ckpt_path, _arch = select_checkpoint(base)
-    model, tok, step, arch = load_checkpoint(ckpt_path, base / "Xiyouji.txt")
+    model, tok, step, arch = load_checkpoint(ckpt_path, _corpus_path(base))
     print(f"已加载 {ckpt_path.name}（{arch}，step={step}）；"
           f"治理默认开启，记住需现问现答。")
     gov_dir = Path(os.path.expanduser("~/.omega_governance"))
