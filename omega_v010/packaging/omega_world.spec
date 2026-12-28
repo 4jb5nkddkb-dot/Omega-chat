@@ -66,8 +66,9 @@ for _track in ("music_qingyang.ogg", "music_hongyang.ogg",
 # 游戏里找不到题库文件时，考场页只显示一句提示，不崩。
 for _bank in ("exam_bank.jsonl", "exam_bank_v2.jsonl"):
     BANK = HERE.parent / "data" / _bank
-    if BANK.is_file():
-        datas.append((str(BANK), "data"))
+    if not BANK.is_file():
+        raise SystemExit(f"exam bank missing (critical piece): {BANK}")
+    datas.append((str(BANK), "data"))
 # 课程（omega-learning-track，2026-12-01）：三课教学线打进安装包；
 # 仓库布局里它在仓库根目录，不在 omega_v010 里，所以只在
 # 文件夹存在时才带——CI 检出里没有它时不报错。游戏里找不到课程
@@ -75,7 +76,8 @@ for _bank in ("exam_bank.jsonl", "exam_bank_v2.jsonl"):
 TRACK = HERE.parents[1] / "learning-track"
 if TRACK.is_dir():
     datas.append((str(TRACK), "learning-track"))
-if FFMPEG_NOTICE.is_file():
+# NOTICE only ships when the ffmpeg binary itself ships (no orphan notice).
+if FFMPEG.is_file() and FFMPEG_NOTICE.is_file():
     datas.append((str(FFMPEG_NOTICE), "."))
 binaries = []
 try:
@@ -83,6 +85,8 @@ try:
     binaries += collect_dynamic_libs("omega_cognitive_kernel_python")
 except Exception:
     pass  # source tree without kernel installed: guard degrades gracefully
+if os.environ.get("OMEGA_REQUIRE_BRIDGE") == "1" and not BRIDGE.is_file():
+    raise SystemExit(f"OMEGA_REQUIRE_BRIDGE=1 but bridge missing: {BRIDGE}")
 if BRIDGE.is_file():
     binaries.append((str(BRIDGE), "."))
 if FFMPEG.is_file():

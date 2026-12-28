@@ -30,49 +30,65 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Read VERSION from code
+        shell: bash
+        run: |
+          V=$(grep -oE 'VERSION = "v[0-9]+"' omega_v010/gui/omega_qt_gui.py | grep -oE 'v[0-9]+')
+          test -n "$V"
+          echo "OMEGA_VERSION=$V" >> "$GITHUB_ENV"
+          echo "version=$V"
+
       - name: Install deps
-        run: pip install pyinstaller numpy gdown pillow PySide6-Essentials PySide6-Addons "omega-cognitive-kernel>=3.2.1"
+        run: pip install "pyinstaller==6.11.1" "numpy==2.1.3" "gdown==5.2.0" "pillow==11.0.0" "PySide6-Essentials==6.8.1" "PySide6-Addons==6.8.1" "omega-cognitive-kernel==6.4.0"
 
       - name: Verify kernel package imports
         run: python -c "import omega_cognitive_kernel_python; print('kernel ok')"
 
       - name: Build Rust bridge
         run: cargo build --release --manifest-path omega_v010/Cargo.toml
-        continue-on-error: true
 
       - name: Download model npz from Drive
         shell: bash
         run: |
           gdown 1Ju7s2e_7VUPcbwrno9b6mEqyex409rWP -O omega_v010/packaging/generalist3_s394500.npz
           ls -la omega_v010/packaging/generalist3_s394500.npz
+          echo "9d265a6c8ceb909856b95bc32045ea948c8539e016fc31e2090c7782f4d6c9ca  omega_v010/packaging/generalist3_s394500.npz" | sha256sum -c - || python -c "import hashlib,sys; h=hashlib.sha256(open('omega_v010/packaging/generalist3_s394500.npz','rb').read()).hexdigest(); print(h); sys.exit(0 if h=='9d265a6c8ceb909856b95bc32045ea948c8539e016fc31e2090c7782f4d6c9ca' else 1)"
 
       - name: PyInstaller onedir
         env:
           OMEGA_BUNDLE_MODEL: "1"
           OMEGA_MODEL_FILE: generalist3_s394500.npz
+          OMEGA_REQUIRE_BRIDGE: "1"
         run: pyinstaller omega_v010/packaging/omega_world.spec --distpath dist --workpath build
 
-      - name: Verify kernel bundled in onedir
+      - name: Verify critical pieces bundled (no silent missing)
         shell: bash
         run: |
           find dist/OmegaWorld -iname "*omega_cognitive_kernel*" | tee /tmp/kernel_files.txt
           test -s /tmp/kernel_files.txt
+          test -n "$(find dist/OmegaWorld -name 'generalist3_s394500.npz' -size +100M)"
+          test -n "$(find dist/OmegaWorld -name 'omega-world-bridge*')"
+          test -n "$(find dist/OmegaWorld -name 'exam_bank.jsonl')"
+          test -n "$(find dist/OmegaWorld -name 'exam_bank_v2.jsonl')"
+          echo "critical pieces ok"
 
       - name: README + zip
         shell: bash
         run: |
           cat > dist/OmegaWorld/README.txt <<'EOF'
-          Omega World v27 (model s394500, kernel bundled)
+          Omega World ${{ env.OMEGA_VERSION }} (model s394500, kernel bundled)
+          Note: this package does not bundle ffmpeg; video export needs a system ffmpeg on PATH.
           Run the OmegaWorld executable in this folder.
           macOS: unsigned build - first launch right-click > Open.
           EOF
           python - <<'EOF'
           import shutil
-          shutil.make_archive("OmegaWorld-v27-${{ matrix.label }}", "zip", "dist", "OmegaWorld")
+          import os
+          shutil.make_archive(f"OmegaWorld-{os.environ['OMEGA_VERSION']}-${{ matrix.label }}", "zip", "dist", "OmegaWorld")
           EOF
-          ls -la OmegaWorld-v27-*.zip
+          ls -la OmegaWorld-${{ env.OMEGA_VERSION }}-*.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OmegaWorld-v27-${{ matrix.label }}
-          path: OmegaWorld-v27-${{ matrix.label }}.zip
+          name: OmegaWorld-${{ env.OMEGA_VERSION }}-${{ matrix.label }}
+          path: OmegaWorld-${{ env.OMEGA_VERSION }}-${{ matrix.label }}.zip
