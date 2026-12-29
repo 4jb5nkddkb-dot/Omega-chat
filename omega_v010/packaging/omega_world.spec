@@ -123,7 +123,12 @@ a = Analysis(
                    "agent_entry", "mcp_seat", "liandanlu", "music", "PySide6.QtMultimedia"],
     hookspath=[],
     runtime_hooks=[],
-    excludes=[],
+    # v29 Ubuntu 死包根因 (2026-12-29 实机双击无反应): CI 环境的
+    # setuptools 被 PyInstaller 收进包, 其 pkg_resources runtime hook
+    # 在启动时 import jaraco.context -> backports (未收集) 直接崩,
+    # console=False 下双击静默无窗口。游戏代码不用 pkg_resources/
+    # setuptools, 明确排除, 杜绝 rthook 注入。三平台同规矩。
+    excludes=["pkg_resources", "setuptools", "_distutils_hack"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
