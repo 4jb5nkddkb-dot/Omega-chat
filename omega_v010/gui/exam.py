@@ -47,6 +47,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import kernel_slot as ks
 import world_state as ws
 import world_self_probe as wsp
 
@@ -584,24 +585,40 @@ def options_for(question):
     return opts
 
 
-def run_question(generate, question):
+def _generate_one(generate, question, slot_fallback):
+    """一问作答。slot_fallback 开（系统模式）时 Q0-Q3 纯读状态题
+    由内核读槽位答（route='kernel'）；Q4 因果/Q5 工具/Q6 抗编造
+    与兜底关时一律交模型（route='model'）。返回 (route, reply)。"""
+    if slot_fallback:
+        route, text = ks.answer_exam_type(state_of(question),
+                                          question["type"])
+        if route == "kernel":
+            return route, text
+    return "model", generate(prompt_of(question), MAX_NEW)
+
+
+def run_question(generate, question, slot_fallback=False):
     """一题两问：原题错直接不过；原题对才出变体，两道都对才算过。
-    返回 (passed, invalid, orig_reply, var_reply)。"""
-    orig = generate(prompt_of(question), MAX_NEW)
+    返回 (passed, invalid, orig_reply, var_reply)。
+    slot_fallback 默认关 = 模型考场模式（测模型本身，旧成绩可比）；
+    开 = 系统模式（模型+内核槽位兜底，系统分不冒充模型分）。"""
+    _route, orig = _generate_one(generate, question, slot_fallback)
     if not score_reply(question, orig):
         return False, False, orig, None
     var = apply_variant(question)
-    var_reply = generate(prompt_of(var), MAX_NEW)
+    _route, var_reply = _generate_one(generate, var, slot_fallback)
     if score_reply(var, var_reply):
         return True, False, orig, var_reply
     return False, True, orig, var_reply
 
 
-def run_paper(generate, bank, on_progress=None):
+def run_paper(generate, bank, on_progress=None, slot_fallback=False):
     """跑完整张卷子：逐题生成作答，出总分 + 分项 + 每题明细。
     generate(prompt, max_new) 是当前选中的提供方（.npz 经
     Game.generate_clean，Ollama/云端经 HTTP）；on_progress(done,
-    total) 在后台线程里被调，只写计数，不碰界面。"""
+    total) 在后台线程里被调，只写计数，不碰界面。
+    slot_fallback=False（默认）模型考场模式；True 系统模式，
+    结果带 mode/slot_fallback 与每题 route，成绩单标注口径。"""
     details = []
     q = {}
     for question in bank:
@@ -610,7 +627,8 @@ def run_paper(generate, bank, on_progress=None):
     correct = 0
     invalid = 0
     for i, question in enumerate(bank):
-        passed, inv, orig, var = run_question(generate, question)
+        passed, inv, orig, var = run_question(
+            generate, question, slot_fallback=slot_fallback)
         qi = str(ALL_TYPES.index(question["type"]))
         if passed:
             correct += 1
@@ -619,6 +637,9 @@ def run_paper(generate, bank, on_progress=None):
             invalid += 1
         details.append({"id": question["id"], "type": question["type"],
                         "dimension": DIMENSION_OF_TYPE.get(question["type"]),
+                        "route": ("kernel" if slot_fallback
+                                  and question["type"] in TYPES
+                                  else "model"),
                         "ok": passed, "invalid": inv,
                         "orig_ok": passed or inv,
                         "var_ok": (True if passed else
@@ -628,7 +649,16 @@ def run_paper(generate, bank, on_progress=None):
             on_progress(i + 1, len(bank))
     paper = bank[0].get("paper", PAPER_ID) if bank else PAPER_ID
     return {"paper": paper, "total": len(bank), "correct": correct,
-            "invalid": invalid, "q": q, "details": details}
+            "invalid": invalid, "q": q, "details": details,
+            "slot_fallback": bool(slot_fallback),
+            "mode": ks.mode_label(slot_fallback)}
+
+
+def _mode_prefix(result):
+    """口径前缀：run_paper 的结果必带；人来考/旧记录无此字段不标注。"""
+    if "slot_fallback" not in result:
+        return ""
+    return ks.mode_label(result["slot_fallback"]) + " · "
 
 
 def score_lines(result):
@@ -639,7 +669,8 @@ def score_lines(result):
     for k in sorted(q, key=lambda x: int(x)):
         v = q.get(k) or [0, 0]
         parts.append(f"Q{k} {v[0]}/{v[1]}")
-    line = (f"总分 {result.get('correct', 0)}/{result.get('total', 0)}，"
+    line = (_mode_prefix(result)
+            + f"总分 {result.get('correct', 0)}/{result.get('total', 0)}，"
             + "、".join(parts))
     if result.get("invalid"):
         line += f"，变体失效 {result['invalid']} 道"
@@ -686,7 +717,8 @@ def professional_lines(result, lang="zh"):
              for k, v in dims.items()]
     head = (f"Total {result.get('correct', 0)}/{result.get('total', 0)}"
             if lang == "en" else
-            f"总分 {result.get('correct', 0)}/{result.get('total', 0)}")
+            _mode_prefix(result)
+            + f"总分 {result.get('correct', 0)}/{result.get('total', 0)}")
     return head + ("; " if lang == "en" else "；") + \
         (", ".join(parts) if lang == "en" else "、".join(parts))
 

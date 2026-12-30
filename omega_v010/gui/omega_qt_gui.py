@@ -82,7 +82,7 @@ import act1 as act1mod  # 第一幕「醒·我是谁」关1-6（v30 进 GUI）
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v30"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v31"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -3187,6 +3187,15 @@ class MainWindow(QMainWindow):
         self.exam_model_btn = QPushButton("开始测评（模型）")
         self.exam_model_btn.clicked.connect(self._exam_start_model)
         row.addWidget(self.exam_model_btn)
+        # 内核槽位兜底开关：默认关=模型考场模式（测模型本身）；
+        # 开=系统模式（Q0-Q3 纯读状态内核答，成绩单标注系统分）。
+        self.exam_slot_cb = QCheckBox("系统模式（内核槽位兜底）")
+        self.exam_slot_cb.setChecked(False)
+        self.exam_slot_cb.setToolTip(
+            "关：模型考场模式，测模型本身。开：系统模式，地点/人物/"
+            "物品/昼夜由内核读状态槽位答，因果/工具/抗编造仍交模型；"
+            "成绩单标注口径，系统分不冒充模型分。")
+        row.addWidget(self.exam_slot_cb)
         self.exam_kernel_btn = QPushButton("开始测评（模型 + Omega 内核）")
         self.exam_kernel_btn.clicked.connect(self._exam_start_kernel_model)
         row.addWidget(self.exam_kernel_btn)
@@ -3294,8 +3303,9 @@ class MainWindow(QMainWindow):
         game = self.game
         sel = self._current_model
         display = self._current_model_display
+        slot_fb = self.exam_slot_cb.isChecked()  # 系统模式开关，跑前定格
         self._exam_busy = True
-        self._exam_mode = "model"
+        self._exam_mode = "system" if slot_fb else "model"
         self._exam_prog = {"done": 0, "total": len(bank)}
         self.exam_model_btn.setEnabled(False)
         self.exam_kernel_btn.setEnabled(False)
@@ -3313,7 +3323,8 @@ class MainWindow(QMainWindow):
                 box["res"] = ("ok", ex.run_paper(
                     lambda p, m: game.generate_clean(p, m), bank,
                     on_progress=lambda d, t: self._exam_prog.update(
-                        done=d, total=t)))
+                        done=d, total=t),
+                    slot_fallback=slot_fb))
             except Exception as e:  # noqa: BLE001 - 后台异常带回界面
                 box["res"] = ("err", str(e))
 
@@ -3615,12 +3626,17 @@ class MainWindow(QMainWindow):
             "invalid": result.get("invalid", 0),
             "dimensions": ex.dimension_scores(result),
             "slot": slot,
+            # 口径：系统模式（兜底开）/模型考场模式（兜底关），
+            # 人来考/旧路径为 None，不混分。
+            "slot_fallback": result.get("slot_fallback"),
+            "mode": result.get("mode"),
             "kernel_guard": bool(kernel_guard),
             "kernel_stats": result.get("kernel_stats"),
             # 每题明细：事后能查哪题错（旧记录没有这个字段，
             # 读取处都用 .get，成绩单页不崩）。答案截断 200 字。
             "details": [
                 {"id": d.get("id"), "type": d.get("type"),
+                 "route": d.get("route"),
                  "ok": bool(d.get("ok")),
                  "invalid": bool(d.get("invalid")),
                  "orig_ok": d.get("orig_ok"),

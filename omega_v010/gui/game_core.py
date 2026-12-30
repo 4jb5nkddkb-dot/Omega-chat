@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import agent_runtime as ar
+import kernel_slot as ks  # 内核槽位兜底：纯读状态代码答，因果交模型
 import world_state as ws  # 先于 world_anchor/world_loop 导入：那两个模块在
 # 导入时都会把 ~/workspace/omega-chat（旧镜像）插到 sys.path 最前面，
 # 后导入 world_state 会读到旧镜像里没有 events/to_dict 的版本。
@@ -75,6 +76,12 @@ class Game:
         self.presence_packs = self.gacha.presence_pack()
         self.memory = ar.CognitiveMemoryBuffer(capacity=3)
         self._last_turn = None  # 最近一次模型调用的输入（供 record 写档用）
+        # 内核槽位兜底开关：游戏问答默认系统模式（纯读状态内核答，
+        # 玩家拿到的是对的枚举）；关掉则全走模型。考场不走这里，
+        # 考场默认兜底关（exam.run_paper slot_fallback=False），
+        # 测模型本身。两边口径都标注，不混分。
+        self.slot_fallback = True
+        self.last_route = None  # 上一答 route：kernel / model
 
     def save_world(self):
         """把当前世界 + 自我状态落盘；失败只告警一次，不崩界面。"""
@@ -210,8 +217,25 @@ class Game:
     def anchor_prompt(self, user_text):
         return wa.anchor_prompt(self.me, self.state) + "\n" + user_text
 
+    def _slot_answer(self, text):
+        """兜底开且纯读状态问题 -> 内核槽位答（route='kernel'）；
+        否则 None 交模型。因果/为什么类 kernel_slot 已路由回模型。"""
+        if not self.slot_fallback:
+            return None
+        route, reply = ks.answer_state(self.state, text)
+        return reply if route == "kernel" else None
+
     def ask(self, qi):
         q = wsp.QUESTIONS[qi]
+        cont = self._slot_answer(q)
+        if cont is not None:
+            self.last_route = "kernel"
+            self._last_turn = None  # 没调模型，不贴旧输入进存档
+            ok, note = wsp.score(self.state, qi, cont)
+            tag = "内核槽位兜底·系统模式"
+            return cont, (0.0 if ok else 1.0), (
+                f"{note}；{tag}" if note else tag)
+        self.last_route = "model"
         cont = self.generate(ws.world_prompt(self.state, q), 32)
         ok, note = wsp.score(self.state, qi, cont)
         if ok:
@@ -219,6 +243,12 @@ class Game:
         return cont, (0.0 if ok else 1.0), self._with_tool_note(note, cont)
 
     def ask_free(self, text):
+        cont = self._slot_answer(text)
+        if cont is not None:
+            self.last_route = "kernel"
+            self._last_turn = None
+            return cont, 0.0, "内核槽位兜底·系统模式"
+        self.last_route = "model"
         cont = self.generate(ws.world_prompt(self.state, text), 32)
         flags = self.state.validate(cont)
         if not flags:
@@ -346,6 +376,8 @@ class Game:
             return
         rec = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                "action": action, "reply": reply,
+               "route": self.last_route,
+               "mode": ks.mode_label(self.slot_fallback),
                "grounded_error": err, "note": note,
                "verdict": "correct" if err == 0.0 else "wrong",
                "state": self._state_snapshot()}

@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as td:
 
 # GUI 接线
 src = (GUI / "omega_qt_gui.py").read_text(encoding="utf-8")
-for needle in ('VERSION = "v30"', "ml.echo_line", "_export_biography",
+for needle in ('VERSION = "v31"', "ml.echo_line", "_export_biography",
                "ml.biography_text", "导出经页"):
     assert needle in src, needle
 print("v28 echo+biography test OK")
