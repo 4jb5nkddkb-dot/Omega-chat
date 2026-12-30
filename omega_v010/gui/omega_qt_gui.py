@@ -9,6 +9,7 @@
 gacha_progress.json、dialog_log.jsonl）原样保留，老存档照常读；上次选
 的模型另记一个小文件 last_model.json（和 player_progress.json 同目录）。
 
+v30 第一幕关1-6进GUI+问一问「为啥」推理追问+窗口自适应防截断。
 v27 炼丹炉进第 3 关：选料/选火候/后台炼丹/loss 曲线/收丹导出
 （liandanlu.py 同文件可单独复制出去跑）。
 v25 视觉锚点第一步：B 暗夜星图进开屏与主线页（紫薇垣环星/北斗连线，
@@ -77,10 +78,11 @@ import kernel_exam_guard as keg  # Omega Cognitive Kernel v3.2+ 考场闭环护�
 import v22 as v22mod  # v22 整改：双语/人话错误/3-9关/尘经济/分享卡
 import music as musicmod  # 水墨环境乐：三纪变调循环，静音持久化
 import liandanlu as ldl  # 炼丹炉（第3关）：一键训练小模型，纯 numpy
+import act1 as act1mod  # 第一幕「醒·我是谁」关1-6（v30 进 GUI）
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v29"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v30"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -775,9 +777,11 @@ class MainWindow(QMainWindow):
         self._auto_load = bool(auto_load)
         self.setWindowTitle(f"Omega 小世界 {VERSION}")
         screen = QApplication.primaryScreen().availableGeometry()
-        _h = min(880, max(620, screen.height() - 60))
-        self.resize(780, _h)
-        self.setMinimumSize(700, 700)
+        # v30 窗口适配：宽高都按可用屏幕收，矮屏/小屏不再右切底切
+        _w = min(860, max(640, screen.width() - 40))
+        _h = min(880, max(560, screen.height() - 60))
+        self.resize(_w, _h)
+        self.setMinimumSize(640, 560)
         cover = find_cover_image()
         if cover:
             self.setWindowIcon(QIcon(cover))
@@ -817,6 +821,9 @@ class MainWindow(QMainWindow):
         self._exam_prog = {"done": 0, "total": 0}
         self._v22 = None
         self._last_witness = None  # (name, values) 分享卡用
+        self._last_answer = None  # (label, reply) 「为啥」追问用
+        self._act1 = None  # 第一幕状态（进页时懒建，共用主线存档）
+        self._act1_level = 1
         self._i18n = []  # (widget, key) 双语刷新
         self._build()
         self._music = musicmod.MusicPlayer(self._save_dir())
@@ -935,11 +942,13 @@ class MainWindow(QMainWindow):
         self.page_model = self._build_model_page()
         self.page_kinds = self._build_kinds_page()
         self.page_play = self._build_play_page()
-        self.stack.addWidget(self.page_home)
-        self.stack.addWidget(self.page_model)
-        self.stack.addWidget(self.page_kinds)
+        # v30 防截断：首页/选模型/种类页也进滚动区，小窗不切边
+        for _pg in (self.page_home, self.page_model, self.page_kinds):
+            _sc = QScrollArea(); _sc.setWidgetResizable(True)
+            _sc.setFrameShape(QFrame.NoFrame); _sc.setWidget(_pg)
+            self.stack.addWidget(_sc)
         self.stack.addWidget(self.page_play)
-        self.stack.setCurrentWidget(self.page_home)
+        self.stack.setCurrentIndex(0)
 
     # ---- 首页：一页经（v18）。主屏一页纸：竖排主线、三纪元印章、
     # 81关西行路、三门竖排大字；选同行者退到页脚小字。----
@@ -1049,7 +1058,7 @@ class MainWindow(QMainWindow):
         foot.addStretch(1)
         self.home_model_btn = self._reg_i18n(QPushButton(), "choose_companion")
         self.home_model_btn.clicked.connect(
-            lambda: self.stack.setCurrentWidget(self.page_model))
+            lambda: self.stack.setCurrentIndex(1))
         foot.addWidget(self.home_model_btn)
         ver = QLabel(f"小世界 {VERSION} · 星对石")
         self.ver_label = ver
@@ -1090,7 +1099,7 @@ class MainWindow(QMainWindow):
             if hasattr(self, "home_name_edit"):
                 self.home_name_edit.setFocus()
         elif step == 1:
-            self.stack.setCurrentWidget(self.page_model)
+            self.stack.setCurrentIndex(1)
         else:
             self._door_walk()
 
@@ -1161,14 +1170,14 @@ class MainWindow(QMainWindow):
     def _door_walk(self):
         # 还没选同行者就先去选；选过直接进世界。
         if self.game is None:
-            self.stack.setCurrentWidget(self.page_model)
+            self.stack.setCurrentIndex(1)
             self._set_status("Pick a companion first, then walk." if self._lang() == "en" else "先选一个同行者，再走一程。")
         else:
             self._show_play("ask")
 
     def _door_witness(self):
         if self.game is None:
-            self.stack.setCurrentWidget(self.page_model)
+            self.stack.setCurrentIndex(1)
             self._set_status("Pick a companion first, then witness." if self._lang() == "en" else "先选一个同行者，再看同行见证。")
         else:
             self._show_play("exam")
@@ -2239,7 +2248,7 @@ class MainWindow(QMainWindow):
         top.addWidget(change)
         home_btn = self._reg_i18n(QPushButton(), "home")
         home_btn.clicked.connect(
-            lambda: self.stack.setCurrentWidget(self.page_home))
+            lambda: self.stack.setCurrentIndex(0))
         top.addWidget(home_btn)
         layout.addLayout(top)
         cards = QHBoxLayout()
@@ -2256,9 +2265,10 @@ class MainWindow(QMainWindow):
         layout.addLayout(cards, 1)
         small = QHBoxLayout()
         small.addStretch(1)
-        for kind, key in (("lessons", "lessons"), ("log", "world_log"),
+        for kind, key in (("act1", None), ("lessons", "lessons"), ("log", "world_log"),
                           ("bench", "bench"), ("resident", "resident")):
-            b = self._reg_i18n(QPushButton(), key)
+            b = (QPushButton("第一幕 · 我是谁") if key is None
+                 else self._reg_i18n(QPushButton(), key))
             b.setObjectName("smallEntry")
             b.clicked.connect(lambda _c=False, k=kind: self._show_play(k))
             small.addWidget(b)
@@ -2291,6 +2301,8 @@ class MainWindow(QMainWindow):
                                         self._build_mainline_page()),
             "furnace": self._play_page("炼丹炉 · 第3关",
                                        self._build_furnace_page()),
+            "act1": self._play_page("第一幕 · 醒 —— 我是谁",
+                                    self._build_act1_page()),
         }
         for p in self.play_pages.values():
             self.play_stack.addWidget(p)
@@ -2320,7 +2332,12 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(4)
         layout.addLayout(self._back_bar(title))
-        layout.addWidget(content, 1)
+        # v30 防截断：玩法页内容进滚动区，小窗滚动看全、不切边
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
         return page
 
     # ---- 问一问页：原来的走动 + 动作 + 问问题合在一页 ----
@@ -2356,11 +2373,11 @@ class MainWindow(QMainWindow):
         self.persona_cb = QComboBox()
         self.persona_cb.addItems(PERSONAS)
         self.persona_cb.setCurrentText("omega")
-        self.persona_cb.setFixedWidth(90)
+        self.persona_cb.setMinimumWidth(76)
         top.addWidget(self.persona_cb)
         top.addWidget(QLabel("我想："))
         self.intent_edit = QLineEdit()
-        self.intent_edit.setFixedWidth(160)
+        self.intent_edit.setMinimumWidth(70)
         top.addWidget(self.intent_edit)
         self.apply_btn = QPushButton("应用")
         self.apply_btn.clicked.connect(self._apply_self)
@@ -2376,6 +2393,7 @@ class MainWindow(QMainWindow):
         self.inscription_label.setStyleSheet(
             f"color: {VERMILION}; font-size: 13pt; font-weight: bold;"
             f" border-bottom: 1px solid {BORDER}; padding: 2px 4px;")
+        self.inscription_label.setWordWrap(True)
         layout.addWidget(self.inscription_label)
 
         # ---- 状态 pill 行 ----
@@ -2406,6 +2424,7 @@ class MainWindow(QMainWindow):
             k.setFixedWidth(64)
             k.setStyleSheet(f"color: {INK_SOFT};")
             v = QLabel("—")
+            v.setWordWrap(True)
             row.addWidget(k)
             row.addWidget(v, 1)
             wf_layout.addLayout(row)
@@ -2425,7 +2444,7 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(4, 4, 4, 4)
         for loc in LOCATIONS:
             b = QPushButton(loc)
-            b.setFixedWidth(72)
+            b.setMinimumWidth(60)
             b.clicked.connect(lambda _c=False, d=loc: self._do(
                 f"去{loc}", lambda: self.game.move(d)))
             row.addWidget(b)
@@ -2437,7 +2456,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.setContentsMargins(4, 4, 4, 4)
         b = QPushButton("查看")
-        b.setFixedWidth(72)
+        b.setMinimumWidth(60)
         b.clicked.connect(lambda: self._do("查看", self.game.look))
         row.addWidget(b)
         self.take_box = QHBoxLayout()
@@ -2447,24 +2466,31 @@ class MainWindow(QMainWindow):
         row.addStretch(1)
         layout.addLayout(row)
 
-        # ---- 问问题一行 ----
-        row = QHBoxLayout()
-        row.setContentsMargins(4, 4, 4, 4)
+        # ---- 问问题：v30 两行网格，小窗按钮字不切 ----
+        grid = QGridLayout()
+        grid.setContentsMargins(4, 4, 4, 4)
         self.ask_buttons = []
         for qi, q in enumerate(wsp.QUESTIONS):
             b = QPushButton(q)
             b.clicked.connect(lambda _c=False, i=qi: self._do(
                 f"问：{wsp.QUESTIONS[i]}", lambda: self.game.ask(i)))
-            row.addWidget(b)
+            grid.addWidget(b, qi // 2, qi % 2)
             self.ask_buttons.append(b)
         self.free_edit = QLineEdit()
-        self.free_edit.setFixedWidth(180)
-        row.addWidget(self.free_edit)
+        self.free_edit.setMinimumWidth(80)
+        self.free_edit.setPlaceholderText("自由问…")
+        grid.addWidget(self.free_edit, 2, 0)
+        send_row = QHBoxLayout()
         send = QPushButton("发送")
         send.clicked.connect(self._ask_free)
-        row.addWidget(send)
-        row.addStretch(1)
-        layout.addLayout(row)
+        send_row.addWidget(send)
+        # v30 推理追问（轻量）：答完追问一句为啥，模型说依据
+        self.why_btn = QPushButton("为啥？")
+        self.why_btn.setEnabled(False)
+        self.why_btn.clicked.connect(self._ask_why)
+        send_row.addWidget(self.why_btn)
+        grid.addLayout(send_row, 2, 1)
+        layout.addLayout(grid)
 
         # ---- 底栏：内核自动运行 + 停 + 状态 ----
         bottom = QHBoxLayout()
@@ -2487,7 +2513,7 @@ class MainWindow(QMainWindow):
         if self.busy or self._resident_busy:
             self._set_status("模型在想，等一下再换。")
             return
-        self.stack.setCurrentWidget(self.page_model)
+        self.stack.setCurrentIndex(1)
         self._current_kind = None
 
     def _show_kinds_page(self):
@@ -2496,12 +2522,14 @@ class MainWindow(QMainWindow):
             return
         if self.game is not None:
             self.kinds_model_label.setText(f"模型：{self._current_model_display}")
-        self.stack.setCurrentWidget(self.page_kinds)
+        self.stack.setCurrentIndex(2)
         self._current_kind = None
 
     def _show_play(self, kind):
         if kind == "mainline":
             self._refresh_mainline_page()
+        if kind == "act1":
+            self._refresh_act1_page()
         """进第三页的某一种玩法。问一问第一次进时触发自动玩（静默：
         没桥接器就不跑，不弹框；按钮随时能再跑）。"""
         if self.busy:
@@ -2509,7 +2537,7 @@ class MainWindow(QMainWindow):
             return
         self._current_kind = kind
         self.play_stack.setCurrentWidget(self.play_pages[kind])
-        self.stack.setCurrentWidget(self.page_play)
+        self.stack.setCurrentIndex(3)
         if kind == "bench":
             self._refresh_bench()
         if kind == "exam":
@@ -4396,6 +4424,104 @@ class MainWindow(QMainWindow):
         self._set_status("就绪。")
         self._refresh_world()
         self.busy = False
+        if not label.startswith("追问"):
+            self._last_answer = (label, reply)
+            if hasattr(self, "why_btn"):
+                self.why_btn.setEnabled(True)
+
+    def _ask_why(self):
+        """推理追问轻量版：拿上一答追问依据，一句为限；不另开系统。"""
+        if not self.game or not self._last_answer:
+            return
+        _label, reply = self._last_answer
+        q = f"刚才你答「{reply}」。为什么？只说依据，一句。"
+        self._do("追问：为啥？", lambda: self.game.ask_free(q))
+
+    # ---- 第一幕页（v30）：关1-6 台词/抉择进 GUI，共用主线存档 ----
+    def _act1_state(self):
+        if self._act1 is None:
+            self._act1 = act1mod.Act1(self._save_dir())
+            self._act1_level = min(6, self._act1.st.current_level())
+        return self._act1
+
+    def _build_act1_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setSpacing(8)
+        self.act1_progress = QLabel("")
+        self.act1_progress.setWordWrap(True)
+        self.act1_progress.setStyleSheet(f"color: {INK_SOFT};")
+        layout.addWidget(self.act1_progress)
+        lv_row = QHBoxLayout()
+        self.act1_lv_btns = {}
+        for lv in range(1, 7):
+            b = QPushButton(f"第{lv}关")
+            b.setMinimumWidth(56)
+            b.clicked.connect(lambda _c=False, l=lv: self._act1_go(l))
+            lv_row.addWidget(b)
+            self.act1_lv_btns[lv] = b
+        self.act1_day_btn = QPushButton("昼/夜")
+        self.act1_day_btn.clicked.connect(self._act1_toggle_day)
+        lv_row.addWidget(self.act1_day_btn)
+        lv_row.addStretch(1)
+        layout.addLayout(lv_row)
+        self.act1_scene = QLabel("")
+        self.act1_scene.setWordWrap(True)
+        self.act1_scene.setStyleSheet("font-size: 12pt; line-height: 1.5;")
+        layout.addWidget(self.act1_scene, 1)
+        self.act1_result = QLabel("")
+        self.act1_result.setWordWrap(True)
+        self.act1_result.setStyleSheet(f"color: {VERMILION};")
+        layout.addWidget(self.act1_result)
+        opt_row = QHBoxLayout()
+        self.act1_opt_btns = []
+        for idx in (0, 1):
+            b = QPushButton("")
+            b.setMinimumHeight(44)
+            b.clicked.connect(lambda _c=False, i=idx: self._act1_choose(i))
+            opt_row.addWidget(b, 1)
+            self.act1_opt_btns.append(b)
+        layout.addLayout(opt_row)
+        cap = QLabel(act1mod.DISCLAIMER)
+        cap.setWordWrap(True)
+        cap.setStyleSheet(f"color: {INK_SOFT}; font-size: 9pt;")
+        layout.addWidget(cap)
+        return page
+
+    def _act1_go(self, lv):
+        self._act1_level = lv
+        self._refresh_act1_page()
+
+    def _act1_toggle_day(self):
+        self._act1_state().toggle_day()
+        self._refresh_act1_page()
+
+    def _act1_choose(self, idx):
+        g = self._act1_state()
+        out = g.choose(self._act1_level, idx)
+        self.act1_result.setText(out)
+        if self._act1_level < 6 and self._act1_level in g.st.cleared:
+            self._act1_level += 1
+        self._refresh_act1_page(keep_result=True)
+        self._refresh_home()
+
+    def _refresh_act1_page(self, keep_result=False):
+        if not hasattr(self, "act1_scene"):
+            return
+        g = self._act1_state()
+        lv = self._act1_level
+        self.act1_progress.setText(g.progress())
+        self.act1_scene.setText(g.scene(lv))
+        info = ml.level_info(lv)
+        for idx, b in enumerate(self.act1_opt_btns):
+            b.setText(f"{idx + 1}. {info['options'][idx]}")
+            b.setEnabled(g.st.is_open(lv))
+        for l, b in self.act1_lv_btns.items():
+            b.setProperty("current", "true" if l == lv else "false")
+            b.style().unpolish(b); b.style().polish(b)
+        if not keep_result:
+            self.act1_result.setText("")
 
     def _ask_free(self):
         text = self.free_edit.text().strip()

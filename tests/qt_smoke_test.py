@@ -101,7 +101,7 @@ def main():
         win = qt.MainWindow(ckpt=str(fake_npz), data_dir=d)
         win.show()
         # ---- 启动后在首页三门；经页门不用选模型就能进 ----
-        assert win.stack.currentWidget() is win.page_home
+        assert win.stack.currentIndex() == 0
         win._door_scripture()
         app.processEvents()
         assert win.play_stack.currentWidget() is win.play_pages["scripture"]
@@ -109,7 +109,7 @@ def main():
         win._scripture_page_write()
         assert "到此一游" in win.scripture_page_text.toPlainText()
         win._show_model_page()
-        assert win.stack.currentWidget() is win.page_model
+        assert win.stack.currentIndex() == 1
         ok = _pump_until(
             app, lambda: "未检测到" in win.ollama_status_label.text(),
             timeout=8.0)
@@ -128,20 +128,20 @@ def main():
         card.click()
         app.processEvents()
         assert win.game is not None, "Game 没加载"
-        assert win.stack.currentWidget() is win.page_kinds, "点卡没进第二页"
+        assert win.stack.currentIndex() == 2, "点卡没进第二页"
         assert "generalist2_s5100.npz" in win.kinds_model_label.text()
         assert win.game.state.visitor_location == "取经路"
         assert "欢迎来到小世界" in win.log.toPlainText(), win.log.toPlainText()
         assert win.game.presence_packs == 5, win.game.presence_packs
         assert (Path(d) / "last_model.json").exists(), "上次选的模型没记住"
         assert set(win.kind_buttons) == {"ask", "video", "album", "exam",
-                                         "lessons", "log", "bench",
+                                         "lessons", "log", "bench", "act1",
                                          "resident"}, \
             set(win.kind_buttons)
         # ---- 考场页：进得去，人机对照两边都还是空 ----
         win.kind_buttons["exam"].click()
         app.processEvents()
-        assert win.stack.currentWidget() is win.page_play
+        assert win.stack.currentIndex() == 3
         assert win.play_stack.currentWidget() is win.play_pages["exam"]
         assert "同行见证" in win.exam_cmp_text.toPlainText()
         assert "还没考过这张卷子" in win.exam_cmp_text.toPlainText()
@@ -151,7 +151,7 @@ def main():
         assert back is not None
         back.click()
         app.processEvents()
-        assert win.stack.currentWidget() is win.page_kinds
+        assert win.stack.currentIndex() == 2
         # ---- 问一问页：第一次进触发自动玩，没桥接器就明说，不启动 ----
         win.kind_buttons["ask"].click()
         app.processEvents()
@@ -354,7 +354,7 @@ def main():
         assert change is not None
         change.click()
         app.processEvents()
-        assert win.stack.currentWidget() is win.page_model
+        assert win.stack.currentIndex() == 1
         # ---- 地图画得出来（离屏抓图）----
         win.map_widget.update()
         app.processEvents()

@@ -120,7 +120,7 @@ a = Analysis(
                    "PIL.ImageEnhance",
                    "omega_cognitive_kernel_python",
                    "omega_cognitive_kernel_python.omega_cognitive_kernel_python",
-                   "agent_entry", "mcp_seat", "liandanlu", "music", "PySide6.QtMultimedia"],
+                   "agent_entry", "mcp_seat", "liandanlu", "music", "act1", "PySide6.QtMultimedia"],
     hookspath=[],
     runtime_hooks=[],
     # v29 Ubuntu 死包根因 (2026-12-29 实机双击无反应): CI 环境的
