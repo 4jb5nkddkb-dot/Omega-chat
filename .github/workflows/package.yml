@@ -146,3 +146,38 @@ jobs:
         with:
           name: OmegaWorld-${{ env.OMEGA_VERSION }}-${{ matrix.label }}
           path: OmegaWorld-${{ env.OMEGA_VERSION }}-${{ matrix.label }}.zip
+
+  # Tag push only: publish the three platform zips to the GitHub Release
+  # for that tag (manual runs stay artifacts-only). Tag must match the
+  # VERSION in code, since zip names carry that version.
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: OmegaWorld-*
+          merge-multiple: true
+          path: release-assets
+      - name: Verify three packages
+        shell: bash
+        run: |
+          ls -la release-assets
+          for label in windows macos ubuntu; do
+            test -s "release-assets/OmegaWorld-${GITHUB_REF_NAME}-${label}.zip"
+          done
+          test "$(ls release-assets/*.zip | wc -l)" -eq 3
+          echo "three packages ok: ${GITHUB_REF_NAME}"
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" release-assets/*.zip --clobber --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${GITHUB_REF_NAME}" release-assets/*.zip --repo "${GITHUB_REPOSITORY}" --title "Omega World ${GITHUB_REF_NAME}" --notes "Omega World ${GITHUB_REF_NAME} (model s394500, kernel + ffmpeg bundled). Three packages: windows / macos / ubuntu. macOS build is unsigned: first launch right-click > Open."
+          fi
