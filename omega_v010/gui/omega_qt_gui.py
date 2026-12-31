@@ -9,6 +9,7 @@
 gacha_progress.json、dialog_log.jsonl）原样保留，老存档照常读；上次选
 的模型另记一个小文件 last_model.json（和 player_progress.json 同目录）。
 
+v32 第7关「风起石落」推理对话进GUI:先集线索再选推理链才能作答。
 v30 第一幕关1-6进GUI+问一问「为啥」推理追问+窗口自适应防截断。
 v27 炼丹炉进第 3 关：选料/选火候/后台炼丹/loss 曲线/收丹导出
 （liandanlu.py 同文件可单独复制出去跑）。
@@ -79,10 +80,11 @@ import v22 as v22mod  # v22 整改：双语/人话错误/3-9关/尘经济/分享
 import music as musicmod  # 水墨环境乐：三纪变调循环，静音持久化
 import liandanlu as ldl  # 炼丹炉（第3关）：一键训练小模型，纯 numpy
 import act1 as act1mod  # 第一幕「醒·我是谁」关1-6（v30 进 GUI）
+import reasoning_level as rlmod  # 第7关「风起石落」推理对话（v32 进 GUI）
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v31"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v32"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -824,6 +826,8 @@ class MainWindow(QMainWindow):
         self._last_answer = None  # (label, reply) 「为啥」追问用
         self._act1 = None  # 第一幕状态（进页时懒建，共用主线存档）
         self._act1_level = 1
+        self._rl = None  # 第7关推理对话状态（懒建）
+        self._rl_place = "山岭"
         self._i18n = []  # (widget, key) 双语刷新
         self._build()
         self._music = musicmod.MusicPlayer(self._save_dir())
@@ -2265,9 +2269,11 @@ class MainWindow(QMainWindow):
         layout.addLayout(cards, 1)
         small = QHBoxLayout()
         small.addStretch(1)
-        for kind, key in (("act1", None), ("lessons", "lessons"), ("log", "world_log"),
+        for kind, key in (("act1", None), ("reasoning", "reasoning"),
+                          ("lessons", "lessons"), ("log", "world_log"),
                           ("bench", "bench"), ("resident", "resident")):
             b = (QPushButton("第一幕 · 我是谁") if key is None
+                 else QPushButton("第7关 · 风起石落") if key == "reasoning"
                  else self._reg_i18n(QPushButton(), key))
             b.setObjectName("smallEntry")
             b.clicked.connect(lambda _c=False, k=kind: self._show_play(k))
@@ -2303,6 +2309,8 @@ class MainWindow(QMainWindow):
                                        self._build_furnace_page()),
             "act1": self._play_page("第一幕 · 醒 —— 我是谁",
                                     self._build_act1_page()),
+            "reasoning": self._play_page("第7关 · 风起石落",
+                                         self._build_reasoning_page()),
         }
         for p in self.play_pages.values():
             self.play_stack.addWidget(p)
@@ -2530,6 +2538,8 @@ class MainWindow(QMainWindow):
             self._refresh_mainline_page()
         if kind == "act1":
             self._refresh_act1_page()
+        if kind == "reasoning":
+            self._refresh_reasoning_page()
         """进第三页的某一种玩法。问一问第一次进时触发自动玩（静默：
         没桥接器就不跑，不弹框；按钮随时能再跑）。"""
         if self.busy:
@@ -4550,6 +4560,97 @@ class MainWindow(QMainWindow):
             b.style().unpolish(b); b.style().polish(b)
         if not keep_result:
             self.act1_result.setText("")
+
+    # ---- 第7关页（v32）：推理对话，先集线索→选推理链→作答 ----
+    def _rl_state(self):
+        if self._rl is None:
+            self._rl = rlmod.ReasoningLevel(self._save_dir())
+        return self._rl
+
+    def _build_reasoning_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setSpacing(8)
+        prow = QHBoxLayout()
+        self.rl_place_btns = {}
+        for p in rlmod.PLACES:
+            b = QPushButton(p)
+            b.clicked.connect(lambda _c=False, x=p: self._rl_go(x))
+            prow.addWidget(b)
+            self.rl_place_btns[p] = b
+        day = QPushButton("昼/夜")
+        day.clicked.connect(self._rl_toggle_day)
+        prow.addWidget(day)
+        prow.addStretch(1)
+        layout.addLayout(prow)
+        self.rl_scene = QLabel("")
+        self.rl_scene.setWordWrap(True)
+        self.rl_scene.setStyleSheet("font-size: 12pt; line-height: 1.5;")
+        layout.addWidget(self.rl_scene, 1)
+        self.rl_result = QLabel("")
+        self.rl_result.setWordWrap(True)
+        self.rl_result.setStyleSheet(f"color: {VERMILION};")
+        layout.addWidget(self.rl_result)
+        crow = QHBoxLayout()
+        crow.addWidget(QLabel("集线索："))
+        for cid in rlmod.CLUES:
+            b = QPushButton(f"查「{cid}」")
+            b.clicked.connect(lambda _c=False, x=cid: self._rl_clue(x))
+            crow.addWidget(b)
+        crow.addStretch(1)
+        layout.addLayout(crow)
+        layout.addWidget(QLabel("选推理链（线索够了才解锁作答）："))
+        self.rl_chain_btns = []
+        for idx, (text, _ok, _r) in enumerate(rlmod.CHAINS):
+            b = QPushButton(f"{idx + 1}. {text}")
+            b.setMinimumHeight(36)
+            b.clicked.connect(lambda _c=False, i=idx: self._rl_reason(i))
+            layout.addWidget(b)
+            self.rl_chain_btns.append(b)
+        layout.addWidget(QLabel("作答：谁动的石？"))
+        self.rl_ans_btns = []
+        for idx, (text, _ok, _r) in enumerate(rlmod.ANSWERS):
+            b = QPushButton(f"{idx + 1}. {text}")
+            b.setMinimumHeight(36)
+            b.clicked.connect(lambda _c=False, i=idx: self._rl_answer(i))
+            layout.addWidget(b)
+            self.rl_ans_btns.append(b)
+        cap = QLabel(rlmod.CAPTION)
+        cap.setStyleSheet(f"color: {INK_SOFT}; font-size: 9pt;")
+        layout.addWidget(cap)
+        return page
+
+    def _rl_go(self, place):
+        self._rl_place = place
+        self._refresh_reasoning_page()
+
+    def _rl_toggle_day(self):
+        self._rl_state().toggle_day()
+        self._refresh_reasoning_page()
+
+    def _rl_clue(self, cid):
+        self.rl_result.setText(self._rl_state().ask(cid))
+        self._refresh_reasoning_page(keep_result=True)
+
+    def _rl_reason(self, idx):
+        self.rl_result.setText(self._rl_state().reason(idx))
+        self._refresh_reasoning_page(keep_result=True)
+
+    def _rl_answer(self, idx):
+        self.rl_result.setText(self._rl_state().answer(idx))
+        self._refresh_reasoning_page(keep_result=True)
+
+    def _refresh_reasoning_page(self, keep_result=False):
+        if not hasattr(self, "rl_scene"):
+            return
+        g = self._rl_state()
+        self.rl_scene.setText(g.scene(self._rl_place))
+        for p, b in self.rl_place_btns.items():
+            b.setProperty("current", "true" if p == self._rl_place else "false")
+            b.style().unpolish(b); b.style().polish(b)
+        if not keep_result:
+            self.rl_result.setText("")
 
     def _ask_free(self):
         text = self.free_edit.text().strip()

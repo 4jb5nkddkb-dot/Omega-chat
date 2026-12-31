@@ -6,7 +6,7 @@ from pathlib import Path
 GUI = Path(__file__).resolve().parent.parent / "omega_v010" / "gui"
 sys.path.insert(0, str(GUI))
 src = (GUI / "omega_qt_gui.py").read_text(encoding="utf-8")
-assert 'VERSION = "v31"' in src and "exam_slot_cb" in src
+assert 'VERSION = "v32"' in src and "exam_slot_cb" in src
 
 import exam as ex
 import kernel_slot as ks
