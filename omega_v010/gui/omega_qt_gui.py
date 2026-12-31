@@ -4001,10 +4001,22 @@ class MainWindow(QMainWindow):
         self.video_btn.clicked.connect(self._video_generate)
         row.addWidget(self.video_btn)
         self.video_status_label = QLabel(
-            "输入一句提示词，比如“孙悟空在花果山练功”，生成 5 秒视频。")
+            "本地渲染 5 秒视频，不用连云端模型。写清人物+地点+动作，"
+            "比如“孙悟空在花果山练功”。")
         self.video_status_label.setWordWrap(True)
         row.addWidget(self.video_status_label, 1)
         layout.addLayout(row)
+        erow = QHBoxLayout()
+        erow.addWidget(QLabel("示例："))
+        for _ex in ("孙悟空在花果山练功", "唐僧在取经路赶路",
+                    "观音在南海讲经", "猪八戒在高老庄休息",
+                    "沙僧在流沙河夜晚打斗"):
+            _b = QPushButton(_ex)
+            _b.clicked.connect(
+                lambda _=False, t=_ex: self.video_edit.setText(t))
+            erow.addWidget(_b)
+        erow.addStretch(1)
+        layout.addLayout(erow)
         lrow = QHBoxLayout()
         self.video_list = QListWidget()
         self.video_list.setFixedHeight(52)
@@ -4651,8 +4663,9 @@ class MainWindow(QMainWindow):
             ex.append_scripture(self._save_dir(),
                                 "路上留了一段影像。")
         else:
-            self.video_status_label.setText(self._human(val))
-            self._log(f"视频没生成：{self._human(val)}")
+            # 真实错误原样显示，不吞成一句泛话（v29 实玩教训）
+            self.video_status_label.setText(f"视频没生成：{val}")
+            self._log(f"视频没生成：{val}")
 
     def _video_open(self):
         item = self.video_list.currentItem()
@@ -4662,7 +4675,7 @@ class MainWindow(QMainWindow):
         try:
             vm.open_video(vm.video_dir() / item.text())
         except Exception as e:
-            self.video_status_label.setText(self._human(e))
+            self.video_status_label.setText(f"打不开视频：{e}")
 
     # ---- 课程 ----
     @staticmethod

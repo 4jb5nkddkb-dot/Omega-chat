@@ -110,10 +110,25 @@ def valid_locations():
 
 
 def video_dir(base=None):
-    """视频保存目录：和游戏进度同一目录下的 videos/。"""
-    d = Path(base) if base is not None else HERE / "videos"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    """视频保存目录：和游戏进度同一目录下的 videos/。
+
+    打包版 HERE 可能落在 _internal（只读/不可写时），写不进去
+    就退到用户目录 ~/OmegaWorld/videos，不静默失败。"""
+    if base is not None:
+        d = Path(base)
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    for cand in (HERE / "videos",
+                 Path.home() / "OmegaWorld" / "videos"):
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            probe = cand / ".write_probe"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return cand
+        except Exception:
+            continue
+    raise VideoMakerError("视频保存目录写不进去，请检查磁盘权限。")
 
 
 def list_videos(base=None):
@@ -150,16 +165,25 @@ def find_ffmpeg():
     found = shutil.which("ffmpeg")
     if found:
         return found
-    candidates = [HERE / "ffmpeg.exe", HERE / "ffmpeg"]
+    candidates = [HERE / "ffmpeg.exe", HERE / "ffmpeg",
+                  HERE / "_internal" / "ffmpeg.exe",
+                  HERE / "_internal" / "ffmpeg"]
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
-        candidates += [exe_dir / "ffmpeg.exe", exe_dir / "ffmpeg"]
+        candidates += [exe_dir / "ffmpeg.exe", exe_dir / "ffmpeg",
+                       exe_dir / "_internal" / "ffmpeg.exe",
+                       exe_dir / "_internal" / "ffmpeg"]
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
             candidates += [Path(meipass) / "ffmpeg.exe",
                            Path(meipass) / "ffmpeg"]
     for cand in candidates:
         if cand.is_file():
+            if not os.access(cand, os.X_OK):
+                try:
+                    cand.chmod(cand.stat().st_mode | 0o111)
+                except Exception:
+                    pass
             return str(cand)
     return None
 
