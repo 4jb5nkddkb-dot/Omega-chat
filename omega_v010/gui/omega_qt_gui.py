@@ -81,10 +81,11 @@ import music as musicmod  # 水墨环境乐：三纪变调循环，静音持久�
 import liandanlu as ldl  # 炼丹炉（第3关）：一键训练小模型，纯 numpy
 import act1 as act1mod  # 第一幕「醒·我是谁」关1-6（v30 进 GUI）
 import reasoning_level as rlmod  # 第7关「风起石落」推理对话（v32 进 GUI）
+import level8 as l8mod  # 第8关「山下有人」推理对话（v33 进 GUI）
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v32"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v33"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -828,6 +829,8 @@ class MainWindow(QMainWindow):
         self._act1_level = 1
         self._rl = None  # 第7关推理对话状态（懒建）
         self._rl_place = "山岭"
+        self._l8 = None  # 第8关推理对话状态（懒建）
+        self._l8_place = "山脚"
         self._i18n = []  # (widget, key) 双语刷新
         self._build()
         self._music = musicmod.MusicPlayer(self._save_dir())
@@ -2270,10 +2273,12 @@ class MainWindow(QMainWindow):
         small = QHBoxLayout()
         small.addStretch(1)
         for kind, key in (("act1", None), ("reasoning", "reasoning"),
+                          ("level8", "level8"),
                           ("lessons", "lessons"), ("log", "world_log"),
                           ("bench", "bench"), ("resident", "resident")):
             b = (QPushButton("第一幕 · 我是谁") if key is None
                  else QPushButton("第7关 · 风起石落") if key == "reasoning"
+                 else QPushButton("第8关 · 山下有人") if key == "level8"
                  else self._reg_i18n(QPushButton(), key))
             b.setObjectName("smallEntry")
             b.clicked.connect(lambda _c=False, k=kind: self._show_play(k))
@@ -2311,6 +2316,8 @@ class MainWindow(QMainWindow):
                                     self._build_act1_page()),
             "reasoning": self._play_page("第7关 · 风起石落",
                                          self._build_reasoning_page()),
+            "level8": self._play_page("第8关 · 山下有人",
+                                      self._build_level8_page()),
         }
         for p in self.play_pages.values():
             self.play_stack.addWidget(p)
@@ -2540,6 +2547,8 @@ class MainWindow(QMainWindow):
             self._refresh_act1_page()
         if kind == "reasoning":
             self._refresh_reasoning_page()
+        if kind == "level8":
+            self._refresh_level8_page()
         """进第三页的某一种玩法。问一问第一次进时触发自动玩（静默：
         没桥接器就不跑，不弹框；按钮随时能再跑）。"""
         if self.busy:
@@ -4651,6 +4660,97 @@ class MainWindow(QMainWindow):
             b.style().unpolish(b); b.style().polish(b)
         if not keep_result:
             self.rl_result.setText("")
+
+    # ---- 第8关页（v33）：推理对话，先集线索→选推理链→作答 ----
+    def _l8_state(self):
+        if self._l8 is None:
+            self._l8 = l8mod.Level8(self._save_dir())
+        return self._l8
+
+    def _build_level8_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setSpacing(8)
+        prow = QHBoxLayout()
+        self.l8_place_btns = {}
+        for p in l8mod.PLACES:
+            b = QPushButton(p)
+            b.clicked.connect(lambda _c=False, x=p: self._l8_go(x))
+            prow.addWidget(b)
+            self.l8_place_btns[p] = b
+        day = QPushButton("昼/夜")
+        day.clicked.connect(self._l8_toggle_day)
+        prow.addWidget(day)
+        prow.addStretch(1)
+        layout.addLayout(prow)
+        self.l8_scene = QLabel("")
+        self.l8_scene.setWordWrap(True)
+        self.l8_scene.setStyleSheet("font-size: 12pt; line-height: 1.5;")
+        layout.addWidget(self.l8_scene, 1)
+        self.l8_result = QLabel("")
+        self.l8_result.setWordWrap(True)
+        self.l8_result.setStyleSheet(f"color: {VERMILION};")
+        layout.addWidget(self.l8_result)
+        crow = QHBoxLayout()
+        crow.addWidget(QLabel("集线索："))
+        for cid in l8mod.CLUES:
+            b = QPushButton(f"查「{cid}」")
+            b.clicked.connect(lambda _c=False, x=cid: self._l8_clue(x))
+            crow.addWidget(b)
+        crow.addStretch(1)
+        layout.addLayout(crow)
+        layout.addWidget(QLabel("选推理链（线索够了才解锁作答）："))
+        self.l8_chain_btns = []
+        for idx, (text, _ok, _r) in enumerate(l8mod.CHAINS):
+            b = QPushButton(f"{idx + 1}. {text}")
+            b.setMinimumHeight(36)
+            b.clicked.connect(lambda _c=False, i=idx: self._l8_reason(i))
+            layout.addWidget(b)
+            self.l8_chain_btns.append(b)
+        layout.addWidget(QLabel("作答：见，还是不见？"))
+        self.l8_ans_btns = []
+        for idx, (text, _ok, _r) in enumerate(l8mod.ANSWERS):
+            b = QPushButton(f"{idx + 1}. {text}")
+            b.setMinimumHeight(36)
+            b.clicked.connect(lambda _c=False, i=idx: self._l8_answer(i))
+            layout.addWidget(b)
+            self.l8_ans_btns.append(b)
+        cap = QLabel(l8mod.CAPTION)
+        cap.setStyleSheet(f"color: {INK_SOFT}; font-size: 9pt;")
+        layout.addWidget(cap)
+        return page
+
+    def _l8_go(self, place):
+        self._l8_place = place
+        self._refresh_level8_page()
+
+    def _l8_toggle_day(self):
+        self._l8_state().toggle_day()
+        self._refresh_level8_page()
+
+    def _l8_clue(self, cid):
+        self.l8_result.setText(self._l8_state().ask(cid))
+        self._refresh_level8_page(keep_result=True)
+
+    def _l8_reason(self, idx):
+        self.l8_result.setText(self._l8_state().reason(idx))
+        self._refresh_level8_page(keep_result=True)
+
+    def _l8_answer(self, idx):
+        self.l8_result.setText(self._l8_state().answer(idx))
+        self._refresh_level8_page(keep_result=True)
+
+    def _refresh_level8_page(self, keep_result=False):
+        if not hasattr(self, "l8_scene"):
+            return
+        g = self._l8_state()
+        self.l8_scene.setText(g.scene(self._l8_place))
+        for p, b in self.l8_place_btns.items():
+            b.setProperty("current", "true" if p == self._l8_place else "false")
+            b.style().unpolish(b); b.style().polish(b)
+        if not keep_result:
+            self.l8_result.setText("")
 
     def _ask_free(self):
         text = self.free_edit.text().strip()

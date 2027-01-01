@@ -20,5 +20,5 @@ assert "State Tracking 8/9" in ex.professional_lines(res, "en")
 # 五正值仍在游戏见证面
 assert sum(ex.journey_values(res).values()) == 95
 gui = (Path(__file__).resolve().parent.parent / "omega_v010" / "gui" / "omega_qt_gui.py").read_text(encoding="utf-8")
-assert 'VERSION = "v32"' in gui and "professional_lines" in gui and '"dimensions"' in gui
+assert 'VERSION = "v33"' in gui and "professional_lines" in gui and '"dimensions"' in gui
 print("v29 professional exam test OK")

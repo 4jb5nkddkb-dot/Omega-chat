@@ -12,8 +12,8 @@
 清认出了什么、默认了什么，不拒绝、不崩。
 
 依赖：PIL（画帧，只在渲染时 import，没有就明说缺 Pillow）、
-ffmpeg（编码 MP4：系统 PATH 里有就用，没有就找游戏目录旁的
-ffmpeg.exe；都没有就明说，不静默失败）。视频存在 GUI 目录下
+ffmpeg（编码 MP4：包内随包那份优先，系统 PATH 兜底，每个
+候选探活防系统库冲突；都没有就明说，不静默失败）。视频存在 GUI 目录下
 的 videos/ 里，重启还在，界面里能直接打开看。
 
 人物与地点只从 world_state.py 取：6 个人物（孙悟空、唐僧、
@@ -152,22 +152,37 @@ def open_video(path):
         raise VideoMakerError(f"打不开这个视频：{e}")
 
 
+def _ffmpeg_works(path):
+    """真跑一次 -version：系统库冲突的 ffmpeg（如 Dell 上
+    /usr/bin/ffmpeg 撞 libopenmpt 符号错误退出码 127）文件在、
+    PATH 里也有，但一跑就死，必须探活不能只看存在。"""
+    try:
+        proc = subprocess.run([str(path), "-version"],
+                              capture_output=True, timeout=15)
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
 def find_ffmpeg():
-    """找 ffmpeg：环境变量 OMEGA_FFMPEG > 系统 PATH > 游戏目录旁。
+    """找 ffmpeg：环境变量 OMEGA_FFMPEG > 包内 > 系统 PATH。
+
+    包内优先于系统：随包 ffmpeg 是钉版静态构建，不吃系统库；
+    系统 ffmpeg 可能因共享库冲突一跑就死（2026-12-31 Dell
+    v31 实测 libopenmpt 符号错误），旧顺序先拿 PATH 就永远
+    轮不到包内那份。每个候选都探活，死了自动试下一个。
 
     打包后（PyInstaller onedir）__file__ 指向的 HERE 未必是 exe
     所在目录，所以再查冻结程序的真实位置：sys.executable 所在
-    目录（onedir 下 ffmpeg.exe 就落在那里）和 sys._MEIPASS。
+    目录（onedir 下 ffmpeg 就落在 _internal）和 sys._MEIPASS。
     """
+    candidates = []
     env = os.environ.get("OMEGA_FFMPEG")
     if env and Path(env).is_file():
-        return env
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    candidates = [HERE / "ffmpeg.exe", HERE / "ffmpeg",
-                  HERE / "_internal" / "ffmpeg.exe",
-                  HERE / "_internal" / "ffmpeg"]
+        candidates.append(Path(env))
+    candidates += [HERE / "ffmpeg.exe", HERE / "ffmpeg",
+                   HERE / "_internal" / "ffmpeg.exe",
+                   HERE / "_internal" / "ffmpeg"]
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
         candidates += [exe_dir / "ffmpeg.exe", exe_dir / "ffmpeg",
@@ -177,14 +192,26 @@ def find_ffmpeg():
         if meipass:
             candidates += [Path(meipass) / "ffmpeg.exe",
                            Path(meipass) / "ffmpeg"]
+    # PATH 逐个目录扫：排第一的那份可能就是坏的，后面还有好的
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if entry:
+            for name in ("ffmpeg.exe", "ffmpeg"):
+                cand = Path(entry) / name
+                if cand.is_file():
+                    candidates.append(cand)
+    seen = set()
     for cand in candidates:
-        if cand.is_file():
-            if not os.access(cand, os.X_OK):
-                try:
-                    cand.chmod(cand.stat().st_mode | 0o111)
-                except Exception:
-                    pass
-            return str(cand)
+        key = str(cand)
+        if key in seen or not cand.is_file():
+            continue
+        seen.add(key)
+        if not os.access(cand, os.X_OK):
+            try:
+                cand.chmod(cand.stat().st_mode | 0o111)
+            except Exception:
+                pass
+        if _ffmpeg_works(cand):
+            return key
     return None
 
 
