@@ -5,7 +5,7 @@ from pathlib import Path
 GUI = Path(__file__).resolve().parent.parent / "omega_v010" / "gui"
 sys.path.insert(0, str(GUI))
 src = (GUI / "omega_qt_gui.py").read_text(encoding="utf-8")
-assert 'VERSION = "v33"' in src
+assert 'VERSION = "v34"' in src
 for needle in ("import act1 as act1mod", "_build_act1_page", "_ask_why",
                "为啥？", "setMinimumSize(640, 560)", "QScrollArea"):
     assert needle in src, needle

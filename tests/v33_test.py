@@ -7,7 +7,7 @@ GUI = ROOT / "omega_v010" / "gui"
 sys.path.insert(0, str(GUI))
 from level8 import Level8, PLACES
 src = (GUI / "omega_qt_gui.py").read_text(encoding="utf-8")
-assert 'VERSION = "v33"' in src
+assert 'VERSION = "v34"' in src
 assert "level8" in src and "_build_level8_page" in src
 assert "第8关 · 山下有人" in src
 spec = (ROOT / "omega_v010" / "packaging" / "omega_world.spec").read_text(encoding="utf-8")

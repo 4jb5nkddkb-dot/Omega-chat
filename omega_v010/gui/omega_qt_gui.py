@@ -82,10 +82,11 @@ import liandanlu as ldl  # 炼丹炉（第3关）：一键训练小模型，纯 
 import act1 as act1mod  # 第一幕「醒·我是谁」关1-6（v30 进 GUI）
 import reasoning_level as rlmod  # 第7关「风起石落」推理对话（v32 进 GUI）
 import level8 as l8mod  # 第8关「山下有人」推理对话（v33 进 GUI）
+import cosmos_video as cvmod  # Cosmos3-Nano 云端 text2video（v34 进 GUI）
 
 PERSONAS = ["omega", "紫薇", "悟空", "一一", "Dayan"]
 AUTO_STEPS = 12
-VERSION = "v33"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
+VERSION = "v34"  # Ubuntu 包版本号，每版递增，玩家一眼知道玩的哪版
 
 # ---- 水墨色板（宣纸底、墨字、朱砂点缀）----
 PAPER = "#f4efe4"        # 宣纸底
@@ -4008,32 +4009,48 @@ class MainWindow(QMainWindow):
         return page
 
     def _build_video_page(self):
+        # v34: 两种生成方式分开标注，绝不混名。云端=Cosmos3-Nano
+        # text2video 真模型生成（用本机存的 Key）；本地=模板渲染，
+        # 与当前加载的问答模型无关。失败不静默降级冒充。
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 4, 4, 4)
+        mrow = QHBoxLayout()
+        mrow.addWidget(QLabel("生成方式："))
+        self.video_mode_combo = QComboBox()
+        self.video_mode_combo.addItem(
+            "云端模型生成 · NVIDIA Cosmos3-Nano（text2video）", "cloud")
+        self.video_mode_combo.addItem(
+            "本地模板渲染 · 无模型（水墨字幕片）", "local")
+        self.video_mode_combo.currentIndexChanged.connect(
+            self._video_mode_changed)
+        mrow.addWidget(self.video_mode_combo)
+        mrow.addStretch(1)
+        layout.addLayout(mrow)
+        self.video_source_label = QLabel()
+        self.video_source_label.setWordWrap(True)
+        layout.addWidget(self.video_source_label)
         row = QHBoxLayout()
         row.addWidget(QLabel("提示词："))
         self.video_edit = QLineEdit()
-        self.video_edit.setFixedWidth(240)
+        self.video_edit.setFixedWidth(320)
         row.addWidget(self.video_edit)
         self.video_btn = QPushButton("生成视频")
         self.video_btn.clicked.connect(self._video_generate)
         row.addWidget(self.video_btn)
-        self.video_status_label = QLabel(
-            "本地渲染 5 秒视频，不用连云端模型。写清人物+地点+动作，"
-            "比如“孙悟空在花果山练功”。")
+        self.video_status_label = QLabel()
         self.video_status_label.setWordWrap(True)
         row.addWidget(self.video_status_label, 1)
         layout.addLayout(row)
         erow = QHBoxLayout()
         erow.addWidget(QLabel("示例："))
-        for _ex in ("孙悟空在花果山练功", "唐僧在取经路赶路",
-                    "观音在南海讲经", "猪八戒在高老庄休息",
-                    "沙僧在流沙河夜晚打斗"):
-            _b = QPushButton(_ex)
+        self.video_example_btns = []
+        for _i in range(5):
+            _b = QPushButton()
             _b.clicked.connect(
-                lambda _=False, t=_ex: self.video_edit.setText(t))
+                lambda _=False, b=_b: self.video_edit.setText(b.text()))
             erow.addWidget(_b)
+            self.video_example_btns.append(_b)
         erow.addStretch(1)
         layout.addLayout(erow)
         lrow = QHBoxLayout()
@@ -4049,7 +4066,38 @@ class MainWindow(QMainWindow):
         brow.addWidget(b2)
         lrow.addLayout(brow)
         layout.addLayout(lrow)
+        self._video_mode_changed()
         return page
+
+    def _video_mode(self):
+        combo = getattr(self, "video_mode_combo", None)
+        return combo.currentData() if combo is not None else "local"
+
+    def _video_mode_changed(self, *_):
+        if not hasattr(self, "video_source_label"):
+            return
+        if self._video_mode() == "cloud":
+            self.video_source_label.setText(
+                "来源：云端模型 NVIDIA Cosmos3-Nano 真生成"
+                "（model_mode=text2video，121 帧 ≈5 秒）。"
+                "用你在本机存的云端 Key 发请求，Key 不外传；"
+                "生成要等一会儿。失败会原样报错，不会偷偷改成本地渲染。")
+            examples = cvmod.PROMPT_EXAMPLES + [
+                "沙僧在流沙河夜晚打斗，月光下浪花飞溅，水墨风格"]
+            self.video_status_label.setText(
+                "写清主体+地点+动作+镜头+风格，一句说清。")
+        else:
+            self.video_source_label.setText(
+                "来源：本地模板渲染（认出人物/地点/动作后用水墨字幕"
+                "拼成 5 秒片），不是任何模型生成的，"
+                "与底部显示的问答模型无关。不用联网、不用 Key。")
+            examples = ["孙悟空在花果山练功", "唐僧在取经路赶路",
+                        "观音在南海讲经", "猪八戒在高老庄休息",
+                        "沙僧在流沙河夜晚打斗"]
+            self.video_status_label.setText(
+                "写清人物+地点+动作，比如“孙悟空在花果山练功”。")
+        for btn, ex in zip(self.video_example_btns, examples):
+            btn.setText(ex)
 
     def _build_lessons_page(self):
         page = QWidget()
@@ -4815,30 +4863,53 @@ class MainWindow(QMainWindow):
                     break
 
     def _video_generate(self):
-        if not self.game:
-            self.video_status_label.setText("还没加载模型，等一下再点。")
-            return
         if self.video_busy:
             return
         prompt = self.video_edit.text().strip()
         if not prompt:
-            self.video_status_label.setText("先输入一句提示词，比如“孙悟空在花果山练功”。")
+            self.video_status_label.setText("先输入一句提示词。")
             return
-        info = vm.parse_prompt(prompt)
+        mode = self._video_mode()
+        if mode == "local" and not self.game:
+            self.video_status_label.setText("还没加载模型，等一下再点。")
+            return
         self.video_busy = True
         self._video_result = None
         self._video_progress = None
         self.video_btn.setEnabled(False)
-        self.video_status_label.setText(f"正在生成视频…（{info['note']}）")
-        self._log(f"你想看“{prompt}”的视频：正在生成…")
+        if mode == "cloud":
+            self.video_status_label.setText(
+                "正在请求云端 Cosmos3-Nano 生成视频…（text2video，"
+                "可能要几分钟，别关窗口）")
+            self._log(f"你想看“{prompt}”的视频：已发给云端 "
+                      "Cosmos3-Nano 生成…")
+        else:
+            info = vm.parse_prompt(prompt)
+            self.video_status_label.setText(
+                f"正在本地渲染视频…（{info['note']}）")
+            self._log(f"你想看“{prompt}”的视频：本地模板渲染中…")
 
         def _run():
             try:
-                path, info2 = vm.render_video(
-                    prompt,
-                    progress=lambda i, n: setattr(
-                        self, "_video_progress", (i, n)))
-                self._video_result = ("ok", (path, info2))
+                if mode == "cloud":
+                    import time as _time
+                    out = (vm.video_dir()
+                           / f"cosmos_{int(_time.time())}.mp4")
+                    path, probe = cvmod.generate(
+                        prompt, load_openai_key(self._save_dir()), out)
+                    note = (f"云端 Cosmos3-Nano 生成 · "
+                            f"{probe.get('width')}x{probe.get('height')} "
+                            f"{probe.get('duration', 0):.1f}秒 "
+                            f"{probe.get('codec')}")
+                    self._video_result = ("ok", (path, {"note": note}))
+                else:
+                    path, info2 = vm.render_video(
+                        prompt,
+                        progress=lambda i, n: setattr(
+                            self, "_video_progress", (i, n)))
+                    info2 = dict(info2)
+                    info2["note"] = f"本地模板渲染 · {info2['note']}"
+                    self._video_result = ("ok", (path, info2))
             except Exception as e:
                 self._video_result = ("err", str(e))
         self._video_thread = threading.Thread(target=_run, daemon=True)
@@ -4849,7 +4920,8 @@ class MainWindow(QMainWindow):
         if self._video_thread is not None and self._video_thread.is_alive():
             if self._video_progress is not None:
                 i, n = self._video_progress
-                self.video_status_label.setText(f"正在生成视频…（{i}/{n} 帧）")
+                self.video_status_label.setText(
+                    f"正在本地渲染视频…（{i}/{n} 帧）")
             QTimer.singleShot(200, self._video_poll)
             return
         self.video_busy = False
@@ -4864,7 +4936,7 @@ class MainWindow(QMainWindow):
             ex.append_scripture(self._save_dir(),
                                 "路上留了一段影像。")
         else:
-            # 真实错误原样显示，不吞成一句泛话（v29 实玩教训）
+            # 真实错误原样显示，不吞成一句泛话、不降级冒充
             self.video_status_label.setText(f"视频没生成：{val}")
             self._log(f"视频没生成：{val}")
 

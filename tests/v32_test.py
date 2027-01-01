@@ -10,7 +10,7 @@ sys.path.insert(0, str(GUI))
 from reasoning_level import ReasoningLevel, PLACES
 
 src = (GUI / "omega_qt_gui.py").read_text(encoding="utf-8")
-assert 'VERSION = "v33"' in src
+assert 'VERSION = "v34"' in src
 assert "reasoning_level" in src and "_build_reasoning_page" in src
 assert "第7关 · 风起石落" in src
 spec = (ROOT / "omega_v010" / "packaging" / "omega_world.spec").read_text(encoding="utf-8")
